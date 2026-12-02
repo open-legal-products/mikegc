@@ -573,11 +573,13 @@ describe("ConnectorsPage suggested connectors", () => {
         cleanup();
     });
 
-    it("adds Legal Data Hunter through Discover and the existing OAuth flow", async () => {
+    it.each([
+        { name: "Legal Data Hunter", serverUrl: "https://legaldatahunter.com/mcp", icon: ".lucide-scale" },
+        { name: "Passim AI", serverUrl: "https://mcp.biaedge.com/mcp", icon: 'img[src="/icons/integrations/passim-ai.svg"]' },
+    ])("adds $name through Discover and the existing OAuth flow", async ({ name, serverUrl, icon }) => {
         const connector = makeSummary({
-            id: "ldh-1",
-            name: "Legal Data Hunter",
-            serverUrl: "https://legaldatahunter.com/mcp",
+            name,
+            serverUrl,
             authType: "oauth",
         });
         vi.mocked(createMcpConnector).mockResolvedValue({ connector, oauthRequired: true });
@@ -587,30 +589,30 @@ describe("ConnectorsPage suggested connectors", () => {
         render(<ConnectorsPage />);
         await act(async () => { await flushMicrotasks(); });
         await act(async () => {
-            fireEvent.click(screen.getByRole("button", { name: "Add Legal Data Hunter connector" }));
+            fireEvent.click(screen.getByRole("button", { name: `Add ${name} connector` }));
             await flushMicrotasks();
         });
 
         expect(createMcpConnector).toHaveBeenCalledWith(
             {
-                name: "Legal Data Hunter",
-                serverUrl: "https://legaldatahunter.com/mcp",
+                name,
+                serverUrl,
                 bearerToken: null,
             },
             "personal",
         );
-        expect(startMcpConnectorOAuth).toHaveBeenCalledWith("ldh-1");
-        expect(refreshMcpConnectorTools).toHaveBeenCalledWith("ldh-1");
-        expect(screen.queryByRole("button", { name: "Add Legal Data Hunter connector" })).toBeNull();
-        expect(screen.getByRole("switch", { name: "Legal Data Hunter connector" })).toBeInTheDocument();
+        expect(startMcpConnectorOAuth).toHaveBeenCalledWith(connector.id);
+        expect(refreshMcpConnectorTools).toHaveBeenCalledWith(connector.id);
+        expect(screen.queryByRole("button", { name: `Add ${name} connector` })).toBeNull();
+        expect(screen.getByRole("switch", { name: `${name} connector` })).toBeInTheDocument();
         expect(screen.queryByText("New Custom Connector")).toBeNull();
-        expect(screen.getByRole("region", { name: "Legal Data Hunter connector" }).querySelector(".lucide-scale")).not.toBeNull();
+        expect(screen.getByRole("region", { name: `${name} connector` }).querySelector(icon)).not.toBeNull();
 
         await act(async () => {
-            fireEvent.click(screen.getByText("Legal Data Hunter"));
+            fireEvent.click(screen.getByText(name));
             await flushMicrotasks();
         });
-        expect(getMcpConnector).toHaveBeenCalledWith("ldh-1");
+        expect(getMcpConnector).toHaveBeenCalledWith(connector.id);
         const dialog = screen.getByRole("dialog");
         expect(within(dialog).getByRole("switch", { name: "Read-only" })).toBeInTheDocument();
         expect(within(dialog).getByRole("button", { name: "Refresh" })).toBeInTheDocument();
@@ -625,6 +627,28 @@ describe("ConnectorsPage suggested connectors", () => {
         await act(async () => { await flushMicrotasks(); });
         expect(screen.queryByRole("button", { name: "Add Legal Data Hunter connector" })).toBeNull();
         expect(screen.getByRole("switch", { name: "My legal research connector" })).toBeInTheDocument();
+        expect(createMcpConnector).not.toHaveBeenCalled();
+        expect(startMcpConnectorOAuth).not.toHaveBeenCalled();
+    });
+
+    it("keeps an existing Passim API-key connection editable without adding it again", async () => {
+        const connector = makeSummary({
+            name: "Immigration research",
+            serverUrl: "https://mcp.biaedge.com/mcp/",
+            authType: "bearer",
+            hasAuthConfig: true,
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([connector]);
+        vi.mocked(getMcpConnector).mockResolvedValue(connector);
+        render(<ConnectorsPage />);
+        await act(async () => { await flushMicrotasks(); });
+
+        expect(screen.queryByRole("button", { name: "Add Passim AI connector" })).toBeNull();
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Manage Immigration research" }));
+            await flushMicrotasks();
+        });
+        expect(within(screen.getByRole("dialog")).getByPlaceholderText("Saved token encrypted")).toBeInTheDocument();
         expect(createMcpConnector).not.toHaveBeenCalled();
         expect(startMcpConnectorOAuth).not.toHaveBeenCalled();
     });
