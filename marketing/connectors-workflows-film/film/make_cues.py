@@ -1,16 +1,15 @@
 """Write cues.json: the music edit and the film's beat schedule, snapped to the music.
 
 The music is Debussy's Clair de lune, performed by Laurens Goedhart (CC BY 3.0),
-edited to the film's length in three segments:
+edited to the film's length in two segments:
 
   A  bars 1-4, the opening, under the title and the first connector logos;
-  B  bar 15 ("Tempo rubato") to bar 29's seventh eighth, under the product, with
-     the forte climax of bars 20-25 at the workflows chapter and bar 29's
-     downbeat on the invitation to contribute;
-  C  the final chord, from bar 72's attack, under the end card.
+  B  bar 15 ("Tempo rubato") onwards, under the product, with the forte climax
+     of bars 20-25 at the workflows chapter and bar 29's downbeat on the
+     invitation to contribute. The end card arrives on bar 29's seventh eighth,
+     and the music plays on under it and fades out.
 
-Both splices keep the harmony: bar 5 and bar 15 both open on E-flat minor, and
-bar 29's seventh eighth and bar 72 are both a D-flat major chord. Every cut, entrance and click lands on
+The splice keeps the harmony: bar 5 and bar 15 both open on E-flat minor. Every cut, entrance and click lands on
 a note of the score as played: audio/music/events.json locates each score
 onset in the recording (scripts/align_clair.py, then scripts/events.py), and
 hit() snaps each planned moment to the nearest one, failing if none is within
@@ -36,16 +35,18 @@ PRE = 0.02          # each segment starts this long before its first attack
 LEAD_IN = 0.40      # silence before the first note, while the white fades
 first = attack(1, 2)                       # bar 1's first notes (the bar opens on a rest)
 a_in, a_out = first - LEAD_IN, attack(5, 1) - PRE
-b_in, b_out = attack(15, 1) - PRE, attack(29, 7) - PRE   # bar 29 holds D-flat major to here
-c_in = 295.867 - PRE                       # bar 72's rolled final chord (its first attack)
-c_out = 301.2                              # before the pedal noise at 301.26
-segments = []
-film = 0.0
-for name, s, e, gain in (("A", a_in, a_out, 7.0), ("B", b_in, b_out, 0.0), ("C", c_in, c_out, 6.0)):
-    segments.append({"name": name, "file_start": round(s, 3), "file_end": round(e, 3), "film_start": round(film, 3), "gain_db": gain})
-    film += e - s
-endcard = segments[2]["film_start"]
-end = round(film, 3)
+END_CARD = 5.5      # seconds of end card, over which the music fades out
+b_in = attack(15, 1) - PRE
+b_film = a_out - a_in
+endcard = attack(29, 7) - b_in + b_film    # bar 29's seventh eighth, a D-flat major chord
+end = round(endcard + END_CARD, 3)
+b_out = b_in + (end - b_film)
+segments = [
+    {"name": "A", "file_start": round(a_in, 3), "file_end": round(a_out, 3), "film_start": 0.0, "gain_db": 7.0},
+    {"name": "B", "file_start": round(b_in, 3), "file_end": round(b_out, 3), "film_start": round(b_film, 3), "gain_db": 0.0},
+]
+# The fade: from the end card's arrival to silence at the film's end.
+fade = {"start": round(endcard, 3), "end": end}
 
 
 def to_film(t):
@@ -85,7 +86,7 @@ hits = {
     "home": hit(45.50), "quick": 46.2, "qaClick": hit(48.50), "composer": hit(49.71), "send": hit(52.05),
     "result": hit(54.75), "table": hit(55.55), "doc": hit(57.52), "docGlow": hit(58.89),
     # Beat 8: the catalog in the open; then the invitation to contribute on bar 29's
-    # downbeat, lit on its third eighth, into the end card.
+    # downbeat, lit on its third eighth; the end card follows on its seventh eighth.
     "repo": hit(59.55), "repoRows": hit(60.16), "repoGlow": hit(61.38),
     "contrib": hit(62.78), "contribGlow": hit(63.63),
 }
@@ -97,6 +98,7 @@ cues = {
         "licence": "CC BY 3.0, https://creativecommons.org/licenses/by/3.0/",
         "source": "https://commons.wikimedia.org/wiki/File:Clair_de_lune_(Claude_Debussy)_Suite_bergamasque.ogg",
         "segments": segments,
+        "fade": fade,
     },
     # Beat 1: "Feature demo" with the first notes, the wordmark on bar 2's downbeat, the
     # subtitle on its third eighth; the lift just before bar 3.

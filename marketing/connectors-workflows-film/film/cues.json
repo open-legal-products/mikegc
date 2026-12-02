@@ -15,18 +15,15 @@
       {
         "name": "B",
         "file_start": 57.209,
-        "file_end": 107.527,
+        "file_end": 113.047,
         "film_start": 15.661,
         "gain_db": 0.0
-      },
-      {
-        "name": "C",
-        "file_start": 295.847,
-        "file_end": 301.2,
-        "film_start": 65.979,
-        "gain_db": 6.0
       }
-    ]
+    ],
+    "fade": {
+      "start": 65.999,
+      "end": 71.499
+    }
   },
   "eyebrowIn": 0.4,
   "mikeIn": 4.279,
@@ -87,6 +84,6 @@
     "contrib": 62.782,
     "contribGlow": 63.63
   },
-  "endcard": 65.979,
-  "end": 71.332
+  "endcard": 65.999,
+  "end": 71.499
 }

@@ -1,10 +1,11 @@
-"""Build the film's soundtrack: the three segments of Clair de lune in cues.json.
+"""Build the film's soundtrack: the segments of Clair de lune in cues.json.
 
 Each segment is cut from the recording with its gain, joined with a short
 equal-power crossfade just before the next segment's first attack, then the
 whole is evened out with slow gain riding (half the deviation from its
 median level, so the quiet opening and the forte climax sit closer together
-without pumping). The last second fades so the final chord ends cleanly.
+without pumping). Under the end card the music fades out (cues.json,
+music.fade), gently at first and reaching silence at the film's end.
 
     python3 mix.py <audio-dir> <out.wav>
 """
@@ -55,9 +56,11 @@ gain_db = np.clip(-0.5 * (smooth - ref), -6, 9)
 gain_db = np.convolve(gain_db, np.ones(int(1.0 * SR)) / int(1.0 * SR), mode="same")
 music *= 10 ** (gain_db / 20)[:, None]
 
-# The last second: a gentle release so the final chord does not stop abruptly.
-r = int(1.0 * SR)
-music[-r:] *= np.linspace(1, 0, r)[:, None] ** 2
+# The fade-out under the end card: a raised-cosine curve from full level to silence.
+f0, f1 = (int(round(cues["music"]["fade"][k] * SR)) for k in ("start", "end"))
+curve = 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, f1 - f0))
+music[f0:f1] *= curve[:, None]
+music[f1:] = 0
 music *= 10 ** (-1.0 / 20) / (np.max(np.abs(music)) + 1e-9)
 sf.write(out, music, SR, subtype="PCM_24")
 print("wrote", out, f"{n_end / SR:.3f}s")
