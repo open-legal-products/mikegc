@@ -9,3 +9,6 @@ film/stills/
 film/gl.js
 film/timing.json
 __pycache__/
+audio/music/*.wav
+audio/music/*.mp3
+audio/music/*.mid

@@ -290,8 +290,8 @@ const CONNECTORS = [
     ["linear.svg", "Linear"], ["airtable.svg", "Airtable"], ["lawve.svg", "Lawve"],
 ];
 // A glass card of connector tiles, three to a row, each with an on switch.
-// With `filled`, the tiles carry their icons and names; otherwise they arrive.
-function connectorGrid(x, top, w, filled, tileH = L.grid.tileH, toggles_ = true) {
+// With `filled`, the tiles carry their icons and names; otherwise the logos fly in.
+function connectorGrid(x, top, w, filled, tileH = L.grid.tileH) {
     const G = L.grid;
     const tw = (w - 2 * G.pad - 2 * G.gap) / 3;
     const hgt = G.head + 3 * tileH + 2 * G.gap + 32;
@@ -302,7 +302,7 @@ function connectorGrid(x, top, w, filled, tileH = L.grid.tileH, toggles_ = true)
         const tx = G.pad + (i % 3) * (tw + G.gap), ty = G.head + Math.floor(i / 3) * (tileH + G.gap);
         const tile = h("div", { class: "tile", style: { left: tx + "px", top: ty + "px", width: tw + "px", height: tileH + "px" } });
         const tg = h("div", { class: "toggle" }, h("div", { class: "knob" }));
-        if (toggles_) tile.append(tg);
+        tile.append(tg);
         if (filled) {
             tile.append(h("img", { class: "ticon", src: "assets/" + file, style: { width: G.icon + "px", height: G.icon + "px" } }),
                 h("div", { class: "tname", style: { fontSize: G.font + "px" } }, name));
@@ -390,25 +390,6 @@ function repoCard() {
     c.__x = x; c.__top = top; c.__head = head; c.__rowH = rowH; c.__w = w;
     return c;
 }
-// The recap's workflows card: the eight names, the three quick actions marked.
-const WORKFLOWS = ["Contract Intake", "Contract Markup", "Obligation Tracking", "Proofread", "Compare Documents", "Extract Key Terms", "Draft from Template", "Commercial Agreement Tabular Review"];
-function workflowsCard(x, top, w, hgt) {
-    const head = 84, rowH = (hgt - head - 24) / WORKFLOWS.length;
-    const c = h("div", { class: "abs glass queue", style: { left: x + "px", top: top + "px", width: w + "px", height: hgt + "px", transformOrigin: "50% 50%" } },
-        h("div", { class: "head", style: { fontSize: G.font + 2 + "px" } }, "Workflows"));
-    const labels = [];
-    WORKFLOWS.forEach((name, i) => {
-        const row = h("div", { class: "wrow", style: { top: head + i * rowH + "px", height: rowH + "px" } }, h("span", {}, name));
-        if (i < 3) { const q = h("span", { class: "qa" }, "Quick action"); row.append(q); labels.push(q); }
-        if (i > 0) c.append(h("div", { class: "rule", style: { top: head + i * rowH + "px" } }));
-        c.append(row);
-    });
-    c.append(h("div", { class: "edge" }));
-    stage.append(c);
-    c.__labels = labels;
-    return c;
-}
-
 // The chapter title for the workflows half.
 const chapterLabel = anchor(L.cx, L.cy - 92, textEl("The MikeGC workflows library", "", L.featureSize, { fontWeight: 400, opacity: 0.8 }));
 const chapterWord = anchor(L.cx, L.cy + 18, textEl("Workflows", "serif", L.titleSize));
@@ -464,7 +445,7 @@ function buildTimeline() {
         A(names[i], "s", [[tq + d, 1], [tq + d + 0.62, nameScale, "io"]]);
         A(grid.__toggles[i], "o", [[tq + d + 0.45, 0], [tq + d + 0.75, 1, "o"]]);
     });
-    caption("Connect the tools your team already uses", tq + 0.3, H.settings - 0.05);
+    caption("Connect the tools your team already uses", H.logos[5] + 0.35, H.settings - 0.05);
 
     // From here on every cut, entrance and click lands on a musical hit in C.hits
     // (see make_cues.py): a cut is centred on its hit.
@@ -500,10 +481,10 @@ function buildTimeline() {
     const set2 = card([img("c_settings_added")]);
     const ta = onBeat(set2, H.added, H.gmail);
     const m2 = meta("c_settings_added");
-    camKeys(set2, [[ta, [1140, 450, 1.7]], [H.added + 0.4, [1140, 450, 1.7]], [H.gmailClick - 0.9, [1140, 330, 1.7]]]);
-    glow(set2.__cam, m2.linear || { x: 706, y: 410, w: 350, h: 62 }, H.added + 0.1, H.gmailClick - 0.1, 4);
+    camKeys(set2, [[ta, [1140, 330, 1.7]]]);
+    glow(set2.__cam, m2.linear || { x: 706, y: 410, w: 350, h: 62 }, H.added + 0.1, H.gmail, 4);
     const gm = m2.gmail || { x: 1068, y: 188, w: 350, h: 62 };
-    clickOn(set2.__cam, [1250, 330], [gm.x + 120, gm.y + gm.h / 2], H.gmailClick, 0.5);
+    clickOn(set2.__cam, [1250, 330], [gm.x + 120, gm.y + gm.h / 2], H.gmailClick, 0.4);
     const gmail = card([img("c_gmail")]);
     const tg = onBeat(gmail, H.gmail, H.chat, "fade", "push", "push");
     const m3 = meta("c_gmail");
@@ -513,8 +494,7 @@ function buildTimeline() {
         [H.writeTools - 0.3, [800, 430, 1.9]], [H.writeTools + 0.3, [800, 600, 1.9]]]);
     glow(gmail.__cam, approvalRow, H.approvalRow, H.writeTools + 0.1, 8);
     glow(gmail.__cam, writeRows, H.writeTools + 0.1, null, 4);
-    caption("Choose what each connector can do", H.gmail, H.approvalRow - 0.1);
-    caption("Changes wait for your approval", H.approvalRow, H.chat - 0.05);
+    caption("Changes wait for your approval", H.gmail, H.chat - 0.05);
 
     // --- Beat 5: the Assistant reads Drive, checks case law, and asks before it sends.
     T.b5 = H.chat;
@@ -566,22 +546,16 @@ function buildTimeline() {
 
     // --- Beat 7: Contract Markup as a quick action, on the MSA.
     const home = card([img("q_home")]);
-    const th = onBeat(home, H.home, H.picker, "push", "fade");
+    const th = onBeat(home, H.home, H.composer, "push", "fade");
     const m8 = meta("q_home");
     camKeys(home, [[th, [930, 560, 1.6]]]);
-    glow(home.__cam, m8.quick ? { x: m8.quick.x - 10, y: m8.quick.y - 4, w: m8.quick.w + 20, h: m8.quick.h + 8 } : { x: 725, y: 629, w: 411, h: 70 }, H.quick, H.picker, 4);
+    glow(home.__cam, m8.quick ? { x: m8.quick.x - 10, y: m8.quick.y - 4, w: m8.quick.w + 20, h: m8.quick.h + 8 } : { x: 725, y: 629, w: 411, h: 70 }, H.quick, H.composer, 4);
     clickOn(home.__cam, [1150, 820], m8.markup ? centre(m8.markup) : [918, 679], H.qaClick, 0.5);
     caption("One click from the Assistant", H.home + 0.1, H.result - 0.1);
-    const pick = card([img("q_picker")]);
-    const tk = onBeat(pick, H.picker, H.composer);
-    const m9 = meta("q_picker");
-    camKeys(pick, [[tk, [800, 500, 1.6]]]);
-    glow(pick.__cam, m9.msa || { x: 485, y: 364, w: 630, h: 32 }, H.picker + 0.1, null, 4);
-    clickOn(pick.__cam, [860, 600], m9.confirm ? centre(m9.confirm) : [1080, 771], H.confirm, 0.45);
     const comp = card([img("q_composer")]);
     const tco = onBeat(comp, H.composer, H.result);
     const m10 = meta("q_composer");
-    camKeys(comp, [[tco, [930, 500, 1.6]]]);
+    camKeys(comp, [[tco, [930, 500, 1.55]], [H.result, [930, 500, 1.8, "l"]]]);
     if (m10.pills) glow(comp.__cam, { x: m10.pills.x - 26, y: m10.pills.y - 6, w: m10.pills.w + 48, h: m10.pills.h + 12 }, H.composer + 0.15, H.send, 4);
     clickOn(comp.__cam, [1150, 700], m10.send ? centre(m10.send) : [1322, 538], H.send, 0.55);
     const res = card([img("q_chat")]);
@@ -597,27 +571,14 @@ function buildTimeline() {
     camKeys(doc, [[tdc, [1200, 520, "w"]], [H.docGlow - 0.45, [1200, 520, "w"]], [H.docGlow + 0.1, [...focus, 1.9]]]);
     blocks.forEach((b, i) => glow(doc.__cam, b, H.docGlow + i * 0.18, null, 4));
 
-    // --- Beat 8: the catalog, in the open; then the recap.
+    // --- Beat 8: the catalog, in the open, into the end card.
     const repo = repoCard();
-    onBeat(repo, H.repo, H.recap, "push", "fade", "fall");
+    onBeat(repo, H.repo, C.endcard, "push", "fade", "fall");
     repo.__rows.forEach((r, i) => fadeIn(r, H.repoRows - 0.2 + i * 0.07, 0.35, 10));
     const gcRows = h("div", { class: "glow", style: { left: "18px", top: repo.__head - 6 + "px", width: repo.__w - 36 + "px", height: 3 * repo.__rowH + 12 + "px" } });
     repo.insertBefore(gcRows, repo.lastChild);
     A(gcRows, "o", [[H.repoGlow, 0], [H.repoGlow + 0.4, 1, "o"]]);
-    caption("Open source, as Agent Skills you can reuse", H.repo + 0.2, H.recap - 0.05);
-
-    const recapTop = 272, leftW = 1000, rightW = 680, gap = 40, rx = (L.W - leftW - rightW - gap) / 2;
-    const left = connectorGrid(rx, recapTop, leftW, true, 96, false);
-    const leftH = parseFloat(left.style.height);
-    const right = workflowsCard(rx + leftW + gap, recapTop, rightW, leftH);
-    for (const [c, d] of [[left, 0], [right, 0.12]]) {
-        A(c, "o", [[H.recap + d - 0.05, 0], [H.recap + d + 0.45, 1, "o"]]);
-        A(c, "y", [[H.recap + d - 0.05, 50], [H.recap + d + 0.5, 0, "o"]]);
-        A(c, "o", [[C.endcard - 0.4, 1], [C.endcard, 0, "io"]]);
-        A(c, "s", [[C.endcard - 0.4, 1], [C.endcard, 0.97, "io"]]);
-    }
-    right.__labels.forEach((q, i) => fadeIn(q, H.quickLabels + i * 0.08, 0.35, 0));
-    caption("Your tools and your workflows, in MikeGC", H.recapCaption, C.endcard - 0.05);
+    caption("Open source, as Agent Skills you can reuse", H.repo + 0.2, C.endcard - 0.05);
 
     // --- End card: the MikeGC wordmark, "Sponsored by" and General Legal's logo.
     const e = C.endcard;

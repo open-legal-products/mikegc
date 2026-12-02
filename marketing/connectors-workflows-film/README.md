@@ -1,55 +1,69 @@
 # MikeGC connectors and workflows film
 
-The source for a 70-second feature demo of MikeGC's connectors and its
+The source for a 68-second feature demo of MikeGC's connectors and its
 workflows library, in the style of the [Intake launch film](../intake-launch-film/README.md).
 Everything on screen is rendered from code: the product shots are the real
 frontend captured with demo data, and the titles, logos, mailbox and
 repository card are an HTML composition rendered frame by frame. Nothing here
 ships with the app.
 
-The film has no voiceover: on-screen text carries it, set to the same music
-as the Intake film. The rendered film is build output and is not committed.
+The film has no voiceover: on-screen text carries it, set to Debussy's
+*Clair de lune*. The rendered film is build output and is not committed.
 Rebuild it with the steps below.
 
 ## What's in the film
 
 | Beat | Time | On screen |
 | --- | --- | --- |
-| 1. Title | 0:00 | *Feature demo*; the MikeGC wordmark lands on the music's first chord; *For in-house legal teams* |
-| 2. The two features | 0:08 | *In this demo* / **Connectors & Workflows**, one word on each of wave 3's chords |
-| 3. Connectors | 0:10.7 | Google Drive, Gmail, Google Calendar, CourtListener, Slack, Notion, Linear, Airtable and Lawve land on the music's chords and accents, then gather into a *Connectors · Installed* card |
-| 4. Settings | 0:17.8 | Settings > Connectors: Installed, saved for the Alia workspace; Linear added from Discover; Gmail's Manage dialog, with **Ask for permission for write actions** on and the tools marked **Write** |
-| 5. In the Assistant | 0:27.9 | Priya asks for the Harbor & Pine MSA's liability cap under California law and an email to Tom. The Assistant searches and reads Drive, searches case law and checks its citations on CourtListener, then asks to approve **Send email**; approved, the email is sent from Priya's Gmail and arrives in Tom's inbox |
-| 6. The library | 0:37.9 | *The MikeGC workflows library* / **Workflows**; the Workflows page with its eight workflows, the three MikeGC contract workflows highlighted; Contract Markup's instructions |
-| 7. A quick action | 0:45.7 | **Contract Markup** from the Assistant's Quick actions, the MSA picked from the library, the change table, and the copy redlined at section 11 |
-| 8. In the open | 0:54.3 | The `open-legal-products/mikegc-workflows` repository: the eight workflow folders, their authors and licences |
-| 9. Recap | 0:58.2 | The connectors and the workflows side by side; the quick actions marked on bar 35 |
-| 10. End card | 1:03.55 | The MikeGC wordmark, with *Sponsored by* and General Legal's logo beneath it |
+| 1. Title | 0:00 | *Feature demo* with the first notes; the MikeGC wordmark lands on bar 2's downbeat; *For in-house legal teams* |
+| 2. The two features | 0:08.3 | *In this demo* / **Connectors & Workflows**, one word on each of two notes of bar 3 |
+| 3. Connectors | 0:10.2 | Google Drive, Gmail, Google Calendar, CourtListener, Slack, Notion, Linear, Airtable and Lawve land on successive melody notes, then gather into a *Connectors · Installed* card |
+| 4. Settings | 0:18.4 | Settings > Connectors: Installed, saved for the Alia workspace; Linear added from Discover; Gmail's Manage dialog, with **Ask for permission for write actions** on and the tools marked **Write** |
+| 5. In the Assistant | 0:28.7 | Priya asks for the Harbor & Pine MSA's liability cap under California law and an email to Tom. The Assistant searches and reads Drive, searches case law and checks its citations on CourtListener, then asks to approve **Send email**; approved, the email is sent from Priya's Gmail and arrives in Tom's inbox |
+| 6. The library | 0:37.5 | *The MikeGC workflows library* / **Workflows**; the Workflows page with its eight workflows, the three MikeGC contract workflows highlighted; Contract Markup's instructions |
+| 7. A quick action | 0:45.5 | **Contract Markup** from the Assistant's Quick actions, with the MSA attached in the composer; the change table, and the copy redlined at section 11 |
+| 8. In the open | 0:59.6 | The `open-legal-products/mikegc-workflows` repository: the eight workflow folders, their authors and licences |
+| 9. End card | 1:02.76 | The MikeGC wordmark, with *Sponsored by* and General Legal's logo beneath it, on the piece's final chord |
 
 ## Timed to the music
 
-The film uses the Intake film's music edit (Moonlight III from bar 1 to just
-before bar 37's downbeat, then bar 199 to the final chord) and its analysis
-in `../intake-launch-film/audio/music/`. `film/make_cues.py` snaps every
-planned moment to the nearest measured accent, confirmed chord or downbeat,
-or beat of the score-aligned grid, and fails if none is within 0.12 seconds.
-`film/cues.json` holds the result. For example:
+The music is Laurens Goedhart's recording of *Clair de lune*, edited to the
+film in three segments (`film/cues.json`, under `music`):
+
+| Segment | In the film | In the piece |
+| --- | --- | --- |
+| A | 0:00–0:15.66 | Bars 1–4, the opening, under the title and the first six logos |
+| B | 0:15.66–1:02.76 | Bar 15 ("Tempo rubato") to bar 29's downbeat, under the product; the forte climax of bars 20–25 arrives with the *Workflows* chapter |
+| C | 1:02.76–1:08.12 | The final chord (bar 72), under the end card |
+
+Both splices keep the harmony: bars 5 and 15 both open on E-flat minor, and
+bars 29 and 72 both on D-flat major. Each splice is a 30 ms equal-power
+crossfade just before the new segment's first attack. `film/mix.py` lifts the
+quiet opening and the final chord, evens out the rest with slow gain riding
+(half of each section's distance from the median level), and the build
+normalises the result to -16 LUFS, -1.5 dBTP.
+
+Every cut, entrance and click lands on a note. `audio/scripts/align_clair.py`
+aligns the Mutopia score to the recording (chroma DTW, 9/8 bars), and
+`audio/scripts/events.py` finds each score onset's attack in the recording
+(`audio/music/events.json`). `film/make_cues.py` snaps each planned moment to
+the nearest one and fails if none is within 0.12 seconds. For example:
 
 | Moment | Time | In the music |
 | --- | --- | --- |
-| The MikeGC wordmark | 0:02.90 | Wave 1's first chord |
-| *Connectors*, then *& Workflows* | 0:09.37, 0:09.60 | Wave 3's two chords |
-| The nine logos | 0:10.99–0:15.42 | Waves 4 and 5's chords, bar 9's forte chord, bar 10's accents |
-| Gmail's Manage dialog | 0:22.91 | The fermata chord in bar 14 |
-| The Assistant | 0:27.92 | Wave 6's first chord |
-| The approval | 0:31.12 | Wave 7's first chord |
-| *Workflows* | 0:38.63 | Bar 23's downbeat |
-| The repository | 0:54.26 | Bar 32's downbeat |
-| The end card | 1:03.55 | Bar 37's downbeat, cut to bar 199 |
+| The MikeGC wordmark | 0:04.28 | Bar 2's downbeat |
+| *Connectors*, then *& Workflows* | 0:09.16, 0:09.59 | Bar 3's third and fourth eighths |
+| The nine logos | 0:10.19–0:16.61 | The melody of bars 3 and 4, then bar 15's first notes |
+| Settings | 0:18.35 | Bar 16's downbeat |
+| The Assistant | 0:28.70 | Bar 19's downbeat |
+| *Workflows* | 0:38.42 | Bar 22, at the climax |
+| The quick action | 0:45.50 | Bar 25's accent, the climax's last chord |
+| The redline | 0:54.75 | Bar 27's downbeat, "Un poco mosso" |
+| The end card | 1:02.76 | Bar 29's downbeat, cut to the final chord |
 
 As in the Intake film, a cut is centred on its hit (a crossfade starts 0.1 s
 before it, a push 0.05 s before), and the cursor arrives 0.13 s early so the
-click lands on the beat.
+click lands on the note.
 
 ## Choices worth knowing
 
@@ -77,7 +91,8 @@ click lands on the beat.
 ## Rebuilding
 
 Requires Node 22, Python 3 with `numpy` and `soundfile`, ffmpeg, and
-Playwright's Chromium.
+Playwright's Chromium. Re-running the music analysis also needs `librosa`,
+`scipy` and `mido`.
 
 1. **The workflows.** Clone the catalog the shots read:
    `git clone https://github.com/open-legal-products/mikegc-workflows capture/mikegc-workflows`,
@@ -94,8 +109,11 @@ Playwright's Chromium.
    connector logos from this repository, downloads Google's vector logos from
    Wikimedia Commons, takes General Legal's logo and the avatars from the
    Intake film, and copies the shots.
-5. **Music.** Run the Intake film's `audio/fetch-music.sh` once.
-6. **Build.** `film/build.sh ../intake-launch-film/audio <out>` writes the cues,
+5. **Music.** `audio/fetch-music.sh` downloads the recording (Commons' 199 kbps
+   MP3 rendition of the Ogg, which the analysis was measured on, checked by
+   SHA-1), converts it to `audio/music/clair_de_lune.wav`, and fetches the
+   Mutopia score for re-running the alignment.
+6. **Build.** `film/build.sh audio <out>` writes the cues,
    builds the soundtrack (two-pass loudness to -16 LUFS, -1.5 dBTP), renders
    the film and writes `MikeGC_Connectors_Workflows_16x9.mp4`.
    `node film/render.cjs stills 16x9 3,24,45` renders single frames for review.
@@ -121,9 +139,14 @@ Priya's photo is the Intake film's AI-generated face from the SFHQ dataset
 
 ## Credits
 
-- **Music:** Beethoven, Piano Sonata No. 14, III. Presto agitato, performed by
-  Paul Pitman, courtesy of Musopen. Public domain. See the Intake film's
-  credits for the source.
+- **Music:** "Clair de lune" from Claude Debussy's *Suite bergamasque*, performed
+  by Laurens Goedhart (2011), licensed under
+  [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), via
+  [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Clair_de_lune_(Claude_Debussy)_Suite_bergamasque.ogg).
+  Edited for the film: shortened to three segments, with level adjustments.
+  The licence requires this credit wherever the film is published (a video
+  description is enough). The score used for the alignment is Mutopia's
+  public-domain edition.
 - **Fonts:** Inter and EB Garamond, SIL Open Font License (`frontend/src/app/fonts/`).
 - **Workflows:** the instructions and metadata shown are from
   `open-legal-products/mikegc-workflows`: MikeGC's three contract workflows

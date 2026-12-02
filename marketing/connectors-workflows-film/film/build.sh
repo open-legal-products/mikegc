@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the connectors and workflows film: soundtrack, picture, then the final file.
 #   ./build.sh <audio-dir> <out-dir>
-# <audio-dir> is the intake film's audio/ (music/moonlight_iii.wav and its analysis).
+# <audio-dir> is this film's audio/ (music/clair_de_lune.wav from fetch-music.sh, and its analysis).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 AUDIO="$(cd "$1" && pwd)"
