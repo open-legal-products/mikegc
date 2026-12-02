@@ -51,7 +51,7 @@ organization can supply a CourtListener token for its members; see
 Most hosted MCP servers support OAuth Dynamic Client Registration (DCR). A
 user clicks **Add** in Discover and completes the provider's consent screen;
 the Mike deployment does not need provider-specific credentials. Airtable,
-Lawve, Legal Data Hunter, Linear, and Notion use this pathway.
+Lawve, Legal Data Hunter, Linear, Notion, and Passim AI use this pathway.
 
 Servers that use a bearer token or custom headers can be added through
 **+ Custom**. Credentials are encrypted at rest. Failed registration does not
@@ -133,6 +133,18 @@ pre-configured OAuth client.
 Google MCP endpoint paths may be versioned. Use the provider's documented URL;
 for example, the Drive endpoint is
 `https://drivemcp.googleapis.com/mcp/v1`, not `/mcp`.
+
+## Passim AI
+
+[Passim AI](https://passimai.com/) provides read-only U.S. immigration research,
+including the Immigration and Nationality Act, federal regulations, USCIS policy,
+and administrative decisions. In **Settings > Connectors > Discover**, choose
+**Add** on Passim AI and sign in with a Passim account that has research access
+through a trial, subscription, or firm. The hosted endpoint is
+`https://mcp.biaedge.com/mcp`.
+
+To check your connection in chat, ask “Use Passim AI to retrieve 8 CFR § 274a.2
+on employment eligibility verification and link to the official regulation.”
 
 ## Legal Data Hunter
 

@@ -24,3 +24,6 @@ Project's CourtListener repository
 (`cl/assets/static-global/svg/favicon.svg` at
 https://github.com/freelawproject/courtlistener). The CourtListener mark
 belongs to Free Law Project.
+
+`passim-ai.svg` is the [Passim AI favicon](https://passimai.com/favicon.svg),
+served locally to identify the connector.

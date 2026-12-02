@@ -242,6 +242,17 @@ function connectorPlaceholderClassName(connector: McpConnectorSummary) {
 }
 
 function ConnectorBrandIcon({ name }: { name: string }) {
+  if (name === "Passim AI") {
+    return (
+      <Image
+        src="/icons/integrations/passim-ai.svg"
+        alt=""
+        width={20}
+        height={20}
+        unoptimized
+      />
+    );
+  }
   if (name === "Legal Data Hunter") {
     return <Scale className="h-5 w-5 text-foreground" aria-hidden="true" />;
   }
@@ -1347,8 +1358,10 @@ function WorkspaceConnectors({
   const selectedGoogleView = selectedGoogle
     ? googleDetailsView(selectedGoogle)
     : null;
-  const selectedIsCustom =
-    !!selectedConnector && !findConnectorPreset(selectedConnector.serverUrl);
+  // A manually configured token or header stays editable if its URL becomes a preset.
+  const showConnectionDetails = selectedConnector && (
+    selectedConnector.authType !== "oauth" || !findConnectorPreset(selectedConnector.serverUrl)
+  );
 
   return (
     <div className="@container">
@@ -1569,7 +1582,7 @@ function WorkspaceConnectors({
         busyKey={busyKey}
         toolsLoading={loadingConnectorId === selectedConnectorId}
         details={
-          selectedConnector && selectedIsCustom ? (
+          showConnectionDetails ? (
             <McpConnectorForm
               idPrefix="connector-config"
               draft={detailDraft}
