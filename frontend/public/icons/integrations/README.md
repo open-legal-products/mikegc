@@ -24,3 +24,6 @@ Project's CourtListener repository
 (`cl/assets/static-global/svg/favicon.svg` at
 https://github.com/freelawproject/courtlistener). The CourtListener mark
 belongs to Free Law Project.
+
+`vaquill.png` is the Vaquill logo (128×128 PNG), supplied by Vaquill for its
+own connector card. The Vaquill mark belongs to Vaquill.

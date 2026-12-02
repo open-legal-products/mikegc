@@ -727,6 +727,49 @@ describe("ConnectorsPage suggested connectors", () => {
         ).toBeNull();
     });
 
+    it("adds the Vaquill DCR preset with one click", async () => {
+        const vaquill = makeSummary({
+            id: "vaquill-1",
+            name: "Vaquill",
+            serverUrl: "https://mcp.vaquill.ai/mcp",
+            authType: "oauth",
+        });
+        vi.mocked(createMcpConnector).mockResolvedValue({
+            connector: vaquill,
+            oauthRequired: true,
+        });
+        vi.mocked(refreshMcpConnectorTools).mockResolvedValue(vaquill);
+
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", {
+                    name: "Add Vaquill connector",
+                }),
+            );
+            await flushMicrotasks();
+        });
+
+        expect(createMcpConnector).toHaveBeenCalledWith(
+            {
+                name: "Vaquill",
+                serverUrl: "https://mcp.vaquill.ai/mcp",
+                bearerToken: null,
+            },
+            "personal",
+        );
+        expect(startMcpConnectorOAuth).toHaveBeenCalledWith("vaquill-1");
+        expect(refreshMcpConnectorTools).toHaveBeenCalledTimes(1);
+        // Once installed, the preset leaves Discover.
+        expect(
+            screen.queryByRole("button", { name: "Add Vaquill connector" }),
+        ).toBeNull();
+    });
+
     it("adds the Linear DCR preset with one click", async () => {
         const linear = makeSummary({
             id: "linear-1",
