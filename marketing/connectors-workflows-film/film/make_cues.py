@@ -4,12 +4,13 @@ The music is Debussy's Clair de lune, performed by Laurens Goedhart (CC BY 3.0),
 edited to the film's length in three segments:
 
   A  bars 1-4, the opening, under the title and the first connector logos;
-  B  bar 15 ("Tempo rubato") to bar 29's downbeat, under the product, with the
-     forte climax of bars 20-25 at the workflows chapter;
+  B  bar 15 ("Tempo rubato") to bar 29's seventh eighth, under the product, with
+     the forte climax of bars 20-25 at the workflows chapter and bar 29's
+     downbeat on the invitation to contribute;
   C  the final chord, from bar 72's attack, under the end card.
 
 Both splices keep the harmony: bar 5 and bar 15 both open on E-flat minor, and
-bar 29 and bar 72 both on D-flat major. Every cut, entrance and click lands on
+bar 29's seventh eighth and bar 72 are both a D-flat major chord. Every cut, entrance and click lands on
 a note of the score as played: audio/music/events.json locates each score
 onset in the recording (scripts/align_clair.py, then scripts/events.py), and
 hit() snaps each planned moment to the nearest one, failing if none is within
@@ -35,7 +36,7 @@ PRE = 0.02          # each segment starts this long before its first attack
 LEAD_IN = 0.40      # silence before the first note, while the white fades
 first = attack(1, 2)                       # bar 1's first notes (the bar opens on a rest)
 a_in, a_out = first - LEAD_IN, attack(5, 1) - PRE
-b_in, b_out = attack(15, 1) - PRE, attack(29, 1) - PRE
+b_in, b_out = attack(15, 1) - PRE, attack(29, 7) - PRE   # bar 29 holds D-flat major to here
 c_in = 295.867 - PRE                       # bar 72's rolled final chord (its first attack)
 c_out = 301.2                              # before the pedal noise at 301.26
 segments = []
@@ -83,8 +84,10 @@ hits = {
     # The quick actions' glow (not a cut) comes while bar 25's chord rings.
     "home": hit(45.50), "quick": 46.2, "qaClick": hit(48.50), "composer": hit(49.71), "send": hit(52.05),
     "result": hit(54.75), "table": hit(55.55), "doc": hit(57.52), "docGlow": hit(58.89),
-    # Beat 8: the catalog in the open, to bar 29's downbeat and the end card.
+    # Beat 8: the catalog in the open; then the invitation to contribute on bar 29's
+    # downbeat, lit on its third eighth, into the end card.
     "repo": hit(59.55), "repoRows": hit(60.16), "repoGlow": hit(61.38),
+    "contrib": hit(62.78), "contribGlow": hit(63.63),
 }
 
 cues = {

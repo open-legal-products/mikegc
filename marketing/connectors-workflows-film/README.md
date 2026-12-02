@@ -1,6 +1,6 @@
 # MikeGC connectors and workflows film
 
-The source for a 68-second feature demo of MikeGC's connectors and its
+The source for a 71-second feature demo of MikeGC's connectors and its
 workflows library, in the style of the [Intake launch film](../intake-launch-film/README.md).
 Everything on screen is rendered from code: the product shots are the real
 frontend captured with demo data, and the titles, logos, mailbox and
@@ -22,8 +22,8 @@ Rebuild it with the steps below.
 | 5. In the Assistant | 0:28.7 | Priya asks for the Harbor & Pine MSA's liability cap under California law and an email to Tom. The Assistant searches and reads Drive, searches case law and checks its citations on CourtListener, then asks to approve **Send email**; approved, the email is sent from Priya's Gmail and arrives in Tom's inbox |
 | 6. The library | 0:37.5 | *The MikeGC workflows library* / **Workflows**; the Workflows page with its eight workflows, the three MikeGC contract workflows highlighted; Contract Markup's instructions |
 | 7. A quick action | 0:45.5 | **Contract Markup** from the Assistant's Quick actions, with the MSA attached in the composer; the change table, and the copy redlined at section 11 |
-| 8. In the open | 0:59.6 | The `open-legal-products/mikegc-workflows` repository: the eight workflow folders, their authors and licences |
-| 9. End card | 1:02.76 | The MikeGC wordmark, with *Sponsored by* and General Legal's logo beneath it, on the piece's final chord |
+| 8. In the open | 0:59.6 | The `open-legal-products/mikegc-workflows` repository: the eight workflow folders, their authors and licences; then *Contributions welcome*, pointing to its CONTRIBUTING.md |
+| 9. End card | 1:05.98 | The MikeGC wordmark, with *Sponsored by* and General Legal's logo beneath it, on the piece's final chord |
 
 ## Timed to the music
 
@@ -33,11 +33,11 @@ film in three segments (`film/cues.json`, under `music`):
 | Segment | In the film | In the piece |
 | --- | --- | --- |
 | A | 0:00–0:15.66 | Bars 1–4, the opening, under the title and the first six logos |
-| B | 0:15.66–1:02.76 | Bar 15 ("Tempo rubato") to bar 29's downbeat, under the product; the forte climax of bars 20–25 arrives with the *Workflows* chapter |
-| C | 1:02.76–1:08.12 | The final chord (bar 72), under the end card |
+| B | 0:15.66–1:05.98 | Bar 15 ("Tempo rubato") to bar 29's seventh eighth, under the product; the forte climax of bars 20–25 arrives with the *Workflows* chapter |
+| C | 1:05.98–1:11.33 | The final chord (bar 72), under the end card |
 
 Both splices keep the harmony: bars 5 and 15 both open on E-flat minor, and
-bars 29 and 72 both on D-flat major. Each splice is a 30 ms equal-power
+bar 29's seventh eighth and bar 72 are both a D-flat major chord. Each splice is a 30 ms equal-power
 crossfade just before the new segment's first attack. `film/mix.py` lifts the
 quiet opening and the final chord, evens out the rest with slow gain riding
 (half of each section's distance from the median level), and the build
@@ -59,7 +59,8 @@ the nearest one and fails if none is within 0.12 seconds. For example:
 | *Workflows* | 0:38.42 | Bar 22, at the climax |
 | The quick action | 0:45.50 | Bar 25's accent, the climax's last chord |
 | The redline | 0:54.75 | Bar 27's downbeat, "Un poco mosso" |
-| The end card | 1:02.76 | Bar 29's downbeat, cut to the final chord |
+| *Contributions welcome* | 1:02.78 | Bar 29's downbeat |
+| The end card | 1:05.98 | Bar 29's seventh eighth, cut to the final chord |
 
 As in the Intake film, a cut is centred on its hit (a crossfade starts 0.1 s
 before it, a push 0.05 s before), and the cursor arrives 0.13 s early so the
@@ -86,7 +87,9 @@ click lands on the note.
   months", also appears earlier in the MSA, in section 3.2, and opening from it
   goes there.
 - **Tom's inbox and the repository** are neutral stand-ins, not Gmail's or
-  GitHub's own interface. The email is the one the approval card shows.
+  GitHub's own interface. The email is the one the approval card shows. The
+  invitation to contribute quotes the catalog's own CONTRIBUTING.md
+  ("Contributions to MikeGC Legal Workflows are welcome").
 
 ## Rebuilding
 

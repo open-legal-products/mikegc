@@ -15,7 +15,7 @@
       {
         "name": "B",
         "file_start": 57.209,
-        "file_end": 104.31,
+        "file_end": 107.527,
         "film_start": 15.661,
         "gain_db": 0.0
       },
@@ -23,7 +23,7 @@
         "name": "C",
         "file_start": 295.847,
         "file_end": 301.2,
-        "film_start": 62.762,
+        "film_start": 65.979,
         "gain_db": 6.0
       }
     ]
@@ -83,8 +83,10 @@
     "docGlow": 58.89,
     "repo": 59.552,
     "repoRows": 60.162,
-    "repoGlow": 61.379
+    "repoGlow": 61.379,
+    "contrib": 62.782,
+    "contribGlow": 63.63
   },
-  "endcard": 62.762,
-  "end": 68.115
+  "endcard": 65.979,
+  "end": 71.332
 }

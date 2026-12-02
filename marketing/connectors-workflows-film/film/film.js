@@ -370,10 +370,11 @@ const CATALOG = [
     ["draft-from-template", "Open Legal Products", "MIT"], ["commercial-agreement-tabular-review", "Open Legal Products", "MIT"],
 ];
 const FOLDER_SVG = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+const PR_SVG = '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></svg>';
 const BOOK_SVG = '<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#14140F" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg>';
 function repoCard() {
-    const w = 1240, rowH = 70, head = 132, x = (L.W - w) / 2, top = 112;
-    const hgt = head + CATALOG.length * rowH + 22;
+    const w = 1240, rowH = 70, head = 132, foot = 88, x = (L.W - w) / 2, top = 84;
+    const hgt = head + CATALOG.length * rowH + 22 + foot;
     const c = h("div", { class: "abs glass queue repo", style: { left: x + "px", top: top + "px", width: w + "px", height: hgt + "px", transformOrigin: "50% 50%" } },
         h("div", { class: "rhead" }, h("div", { class: "rtitle", html: BOOK_SVG + "<span>MikeGC Legal Workflows</span>" }),
             h("div", { class: "rurl" }, "github.com/open-legal-products/", h("b", {}, "mikegc-workflows"))));
@@ -384,9 +385,17 @@ function repoCard() {
         c.append(row);
         return row;
     });
+    // The catalog's CONTRIBUTING.md opens: "Contributions to MikeGC Legal Workflows are welcome."
+    const footTop = head + CATALOG.length * rowH + 22;
+    c.append(h("div", { class: "rule", style: { top: footTop - 8 + "px" } }));
+    const footEl = h("div", { class: "rfoot", style: { top: footTop + "px", height: foot - 14 + "px" } },
+        h("div", { class: "rk", html: PR_SVG + "<span>Contributions welcome</span>" }), h("div", { class: "rc" }, "CONTRIBUTING.md"));
+    c.append(footEl);
     c.append(h("div", { class: "edge" }));
     stage.append(c);
     c.__rows = rows;
+    c.__foot = footEl;
+    c.__footTop = footTop; c.__footH = foot - 14;
     c.__x = x; c.__top = top; c.__head = head; c.__rowH = rowH; c.__w = w;
     return c;
 }
@@ -578,7 +587,14 @@ function buildTimeline() {
     const gcRows = h("div", { class: "glow", style: { left: "18px", top: repo.__head - 6 + "px", width: repo.__w - 36 + "px", height: 3 * repo.__rowH + 12 + "px" } });
     repo.insertBefore(gcRows, repo.lastChild);
     A(gcRows, "o", [[H.repoGlow, 0], [H.repoGlow + 0.4, 1, "o"]]);
-    caption("Open source, as Agent Skills you can reuse", H.repo + 0.2, C.endcard - 0.05);
+    caption("Open source, as Agent Skills you can reuse", H.repo + 0.2, H.contrib - 0.1);
+    // The invitation to contribute, on bar 29's downbeat.
+    fadeIn(repo.__foot, H.contrib - 0.1, 0.4, 12);
+    const contribGlow = h("div", { class: "glow", style: { left: "18px", top: repo.__footTop - 2 + "px", width: repo.__w - 36 + "px", height: repo.__footH + 4 + "px" } });
+    repo.insertBefore(contribGlow, repo.lastChild);
+    A(contribGlow, "o", [[H.contribGlow, 0], [H.contribGlow + 0.4, 1, "o"]]);
+    A(gcRows, "o", [[H.contribGlow - 0.1, 1], [H.contribGlow + 0.3, 0, "io"]]);
+    caption("Contributions are welcome", H.contrib, C.endcard - 0.05);
 
     // --- End card: the MikeGC wordmark, "Sponsored by" and General Legal's logo.
     const e = C.endcard;
