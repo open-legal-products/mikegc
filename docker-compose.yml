@@ -276,7 +276,7 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # --- One-shot: download, validate, and transactionally import mikegc-workflows.
+  # --- One-shot: download, validate, and transactionally import mikegc-skills.
   skill-sync:
     build: *backend-build
     image: *backend-image

@@ -43,7 +43,7 @@ tokens, the primitive inventory, and the full baseline.
 ## System Skills
 
 System skills live in the sibling
-[`open-legal-products/mikegc-workflows`](https://github.com/open-legal-products/mikegc-workflows)
+[`open-legal-products/mikegc-skills`](https://github.com/open-legal-products/mikegc-skills)
 repository under `assistant-workflows/` and `tabular-review-workflows/`. Put
 structured metadata in the YAML frontmatter at the top of `SKILL.md`, put
 skill instructions in the body of `SKILL.md`, and use `table-columns.yaml`
@@ -77,7 +77,7 @@ npm run build
 npm run sync:skills
 ```
 
-The job resolves the configured `mikegc-workflows` ref to an immutable commit,
+The job resolves the configured `mikegc-skills` ref to an immutable commit,
 downloads and validates its archive, writes a temporary local JSON document,
 uploads reference assets to object storage, and transactionally replaces the
 active rows in `mike_skills`. Its temporary files are deleted before the job

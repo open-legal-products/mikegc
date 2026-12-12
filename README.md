@@ -155,7 +155,7 @@ variables, and the [Sentry data audit](docs/sentry-data-audit.md).
 ## System skills
 
 MikeGC's system assistant and tabular-review skills are maintained in the
-[`open-legal-products/mikegc-workflows`](https://github.com/open-legal-products/mikegc-workflows)
+[`open-legal-products/mikegc-skills`](https://github.com/open-legal-products/mikegc-skills)
 repository, licensed under Apache 2.0. See
 [Contributing](CONTRIBUTING.md#system-skills) for how they are packaged and
 synchronized with this application.
