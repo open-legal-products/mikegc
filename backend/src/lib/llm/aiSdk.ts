@@ -1,5 +1,4 @@
 import { installProviderWarningLogger } from "./warnings";
-import { normalizeReasoningLevelForModel } from "./models";
 import type { LanguageModel, LanguageModelMiddleware, ToolSet } from "ai" with {
   "resolution-mode": "import",
 };
@@ -13,6 +12,7 @@ import type {
   ProviderWebSearchEvent,
   StreamChatParams,
   StreamChatResult,
+  TokenUsage,
 } from "./types";
 import type { WebSource } from "@mike/contracts";
 import { providerDeadlines } from "./providerDeadlines";
@@ -23,12 +23,38 @@ import {
 import {
   asProviderStallError,
   isDeterministicProviderQuota,
-  streamErrorMessage,
   toProviderStreamError,
   withKeySource,
   type ProviderKeySource,
 } from "./providerErrors";
 import { createRawLlmStreamRecorder, logRawLlmStream } from "./rawStreamLog";
+import {
+  completionMaxOutputTokens,
+  completionReasoningLevel,
+  DEFAULT_MAX_ITERATIONS,
+  followUpAllowed,
+  guardAbortShaped as guardAbortShapedFor,
+  isCourtlistenerCitationTool,
+  logFollowUpFailure,
+  maxOutputTokensFor,
+  missingToolResultError,
+  normalizeToolInput,
+  rethrowable,
+  stopNotice,
+  streamAbortedError,
+  withCourtlistenerCitationReminder,
+  withSseFixups,
+  FOLLOW_UP_FINISH_REASON,
+  INTERRUPTED_FINISH_REASON,
+} from "./shared";
+
+export {
+  COMPLETION_REASONING_HEADROOM_TOKENS,
+  DEFAULT_MAX_ITERATIONS,
+  FOLLOW_UP_FINISH_REASON,
+  maxOutputTokensFor,
+  stopNotice,
+} from "./shared";
 
 installProviderWarningLogger();
 
@@ -52,70 +78,45 @@ function quotaRefusalRetries(): LanguageModelMiddleware {
 }
 
 /**
- * Per-step output limit, or undefined to leave it to the provider.
- *
- * Unset by default: each provider applies its own model-aware ceiling
- * (`@ai-sdk/anthropic` fills in the model's maximum for the required
- * `max_tokens`), which a single shared number cannot track. Operators who want
- * a backstop set `LLM_MAX_OUTPUT_TOKENS`; an unusable value is ignored rather
- * than sent upstream.
- *
- * OpenCode Go keeps the previous 16,384: its Messages models (MiniMax, Qwen)
- * go through the Anthropic adapter, which does not recognise them and would
- * otherwise fall back to 4,096.
- *
- * `adapterDefault` is an adapter's own model-aware ceiling for SDKs that do
- * not fill one in (Bedrock sends no maxTokens unless given one, so Bedrock's
- * small server default would apply); see AiSdkAdapterConfig.
+ * Hands over a model call's usage as soon as the provider reports it, at the
+ * end of the call's own stream. streamText passes usage on only in the
+ * step's `finish-step`, after the step's tools have answered, and that part
+ * never comes when a tool failure, a pause or a stop ends the turn first.
  */
-export function maxOutputTokensFor(
-  provider: Provider,
-  adapterDefault?: number,
-): number | undefined {
-  const value = Number(process.env.LLM_MAX_OUTPUT_TOKENS);
-  if (Number.isSafeInteger(value) && value > 0) return value;
-  return provider === "opencode-go" ? 16_384 : adapterDefault;
-}
-
-/**
- * Tool-call rounds allowed per turn before `stopWhen` halts the run.
- *
- * 16, matching what the Word pane already passes. Document-heavy turns spend
- * several rounds just reading before any real work starts, and when this cap
- * fires the run simply ends — no error, no partial answer — so a value that is
- * merely "usually enough" fails invisibly. Callers may still override it.
- */
-export const DEFAULT_MAX_ITERATIONS = 16;
-
-/**
- * User-facing explanation for a turn that ended without finishing, or "" when
- * it ended normally.
- *
- * Exported for tests: the conditions are easy to get subtly wrong, and wrong
- * here means either a spurious warning under every good answer or silence
- * under every bad one.
- */
-export function stopNotice(
-  iterations: number,
-  maxIterations: number,
-  finishReason: string | undefined,
-  rawFinishReason?: string,
-): string {
-  // Anthropic pauses a turn whose server-side tools (web search) ran long and
-  // reports it as an ordinary "stop".
-  if (rawFinishReason === "pause_turn") {
-    return "\n\n_Stopped early: the web search for this response ran long. Ask a narrower question to get an answer._";
-  }
-  if (finishReason === "length") {
-    return "\n\n_Stopped early: this response reached the model's output limit. Asking for one part at a time will get the rest._";
-  }
-  // Reaching the last round while still asking for tools means the model was
-  // mid-work when stopWhen cut it off. Reaching it on "stop" means it had
-  // finished and the round count is a coincidence, so say nothing.
-  if (iterations >= maxIterations && finishReason !== "stop") {
-    return `\n\n_Stopped after ${maxIterations} tool-call rounds without finishing. This is a step limit, not a length limit — narrowing the request, or pointing at fewer documents, usually resolves it._`;
-  }
-  return "";
+function usageAtModelCallEnd(
+  onUsage: (usage: TokenUsage | null) => unknown,
+): LanguageModelMiddleware {
+  return {
+    wrapStream: async ({ doStream }) => {
+      const result = await doStream();
+      type Part = typeof result.stream extends ReadableStream<infer P> ? P : never;
+      return {
+        ...result,
+        stream: result.stream.pipeThrough(
+          new TransformStream<Part, Part>({
+            transform(part, sink) {
+              if (part.type === "finish") {
+                // Read leniently: noting the usage must never fail the call
+                // it describes.
+                const usage: Partial<typeof part.usage> | undefined = part.usage;
+                onUsage(
+                  tokenUsageOf({
+                    inputTokens: usage?.inputTokens?.total,
+                    outputTokens: usage?.outputTokens?.total,
+                    inputTokenDetails: {
+                      cacheReadTokens: usage?.inputTokens?.cacheRead,
+                      cacheWriteTokens: usage?.inputTokens?.cacheWrite,
+                    },
+                  }),
+                );
+              }
+              sink.enqueue(part);
+            },
+          }),
+        ),
+      };
+    },
+  };
 }
 
 /**
@@ -128,126 +129,8 @@ export async function aiSdkFetch(
   init?: RequestInit,
   baseFetch?: typeof fetch,
 ): Promise<Response> {
-  const response = await (baseFetch ?? fetch)(input, init);
-  if (
-    !response.body ||
-    !response.headers.get("content-type")?.includes("text/event-stream")
-  ) {
-    return response;
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const partials = new Map<number, { name: string; arguments: string }>();
-
-  const validateToolCalls = (endedCleanly: boolean) => {
-    for (const partial of partials.values()) {
-      if (!partial.arguments) {
-        if (!endedCleanly) {
-          throw new Error(
-            `LLM stream ended before any arguments arrived for tool "${partial.name}".`,
-          );
-        }
-        continue;
-      }
-      try {
-        JSON.parse(partial.arguments);
-      } catch {
-        // A clean terminal event proves that the transport delivered the
-        // complete provider response. Preserve malformed arguments exactly as
-        // sent so AI SDK can emit its recoverable dynamic tool-error instead
-        // of preempting its tool-validation path. A stream that just closes is
-        // still unsafe: its partial arguments must fail before any tool could
-        // run.
-        if (!endedCleanly) {
-          throw new Error(
-            `LLM stream ended with malformed JSON arguments for tool "${partial.name}".`,
-          );
-        }
-      }
-      if (!endedCleanly) {
-        throw new Error(
-          `LLM stream ended before a clean terminal event for tool "${partial.name}".`,
-        );
-      }
-    }
-    partials.clear();
-  };
-
-  const inspectLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line.startsWith("data:")) return;
-    const data = line.slice(5).trim();
-    if (data === "[DONE]") {
-      validateToolCalls(true);
-      return;
-    }
-    if (!data) return;
-    let event: Record<string, unknown>;
-    try {
-      event = JSON.parse(data) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    const choice = (
-      event.choices as
-        | Array<{
-            delta?: { tool_calls?: Array<Record<string, unknown>> };
-            finish_reason?: unknown;
-          }>
-        | undefined
-    )?.[0];
-    for (const toolCall of choice?.delta?.tool_calls ?? []) {
-      const index = typeof toolCall.index === "number" ? toolCall.index : 0;
-      const current = partials.get(index) ?? { name: "tool", arguments: "" };
-      const fn = toolCall.function as Record<string, unknown> | undefined;
-      if (typeof fn?.name === "string") current.name = fn.name;
-      if (typeof fn?.arguments === "string") {
-        current.arguments += fn.arguments;
-      }
-      partials.set(index, current);
-    }
-    if (choice?.finish_reason === "tool_calls") validateToolCalls(true);
-  };
-
-  const body = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        buffer += decoder.decode(chunk, { stream: true });
-        let newline: number;
-        while ((newline = buffer.indexOf("\n")) !== -1) {
-          inspectLine(buffer.slice(0, newline));
-          buffer = buffer.slice(newline + 1);
-        }
-        controller.enqueue(chunk);
-      },
-      flush(controller) {
-        buffer += decoder.decode();
-        if (buffer.trim()) inspectLine(buffer);
-        if (partials.size) validateToolCalls(false);
-        controller.enqueue(new Uint8Array([10, 10]));
-      },
-    }),
-  );
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return withSseFixups(await (baseFetch ?? fetch)(input, init));
 }
-
-const COURTLISTENER_CITATION_REMINDER_TOOL_NAMES = new Set([
-  "courtlistener_find_in_case",
-  "courtlistener_read_case",
-]);
-
-const COURTLISTENER_CITATION_REMINDER = `COURTLISTENER CITATION REMINDER:
-If your final answer relies on any CourtListener case, every such case reference must have BOTH a clickable markdown case link and an inline [N] marker.
-Include the clickable case link only the first time you cite that case; later references to the same case should reuse the existing inline [N] marker without repeating the link unless clarity requires it.
-Assign new refs in first-use order as much as possible: [1], then [2], then [3]. Reuse an existing ref when citing the same case/passage again, even if that means a later sentence cites [3] and then [1] again.
-Before writing the answer, record one case entry per [N] marker with cite_sources:
-{"ref": N, "cluster_id": 123, "quotes": [{"opinion_id": 456, "quote": "exact verbatim opinion text"}]}.
-Do not use doc_id, page, top-level quote, case_name, or citation fields for CourtListener case entries.`;
 
 export type AiSdkAdapterConfig = {
   provider: Provider;
@@ -346,9 +229,7 @@ class ToolExecutionBatcher {
       for (const item of pending) {
         const content = byId.get(item.call.id);
         if (content === undefined) {
-          const error = new Error(
-            `Tool ${item.call.name} returned no result for call ${item.call.id}.`,
-          );
+          const error = missingToolResultError(item.call);
           this.onFailure?.(error);
           item.reject(error);
         } else {
@@ -362,18 +243,15 @@ class ToolExecutionBatcher {
   }
 }
 
-function normalizeToolInput(input: unknown): Record<string, unknown> {
-  return input && typeof input === "object" && !Array.isArray(input)
-    ? (input as Record<string, unknown>)
-    : {};
-}
-
 function toAiSdkTools(
   schemas: OpenAIToolSchema[],
   runTools?: StreamChatParams["runTools"],
   sdk?: Pick<typeof AiSdk, "jsonSchema" | "tool">,
   onRunToolsFailure?: (error: unknown) => void,
   inputChecker?: ToolInputChecker,
+  /** Tools left without an executor are still defined, so the model's
+   *  earlier calls to them stay valid history, but nothing runs them. */
+  canExecute: (name: string) => boolean = () => true,
 ): ToolSet | undefined {
   if (!schemas.length) return undefined;
   if (!sdk) throw new Error("AI SDK tool helpers are unavailable.");
@@ -396,7 +274,7 @@ function toAiSdkTools(
           schema.function.parameters as never,
           validate ? { validate } : undefined,
         ),
-        ...(batcher
+        ...(batcher && canExecute(schema.function.name)
           ? {
               execute: (
                 input: Record<string, unknown>,
@@ -413,15 +291,6 @@ function toAiSdkTools(
       return [schema.function.name, sdk.tool(definition as never)];
     }),
   );
-}
-
-/**
- * The ORIGINAL Error instance from a `tool-error` / `error` part. Re-wrapping
- * it discards error identity, including control-flow and user-facing error
- * types thrown inside runTools (the SDK's tool `execute`).
- */
-function rethrowable(error: unknown, label: string): Error {
-  return error instanceof Error ? error : new Error(streamErrorMessage(error, label));
 }
 
 export const PROVIDER_WEB_SEARCH_TOOL = "web_search";
@@ -464,7 +333,7 @@ function usesCourtlistenerTool(
 ) {
   return steps.some((step) =>
     step.toolCalls.some((call) =>
-      COURTLISTENER_CITATION_REMINDER_TOOL_NAMES.has(call.toolName),
+      isCourtlistenerCitationTool(call.toolName),
     ),
   );
 }
@@ -606,19 +475,8 @@ export async function streamAiSdk(
     : functionTools;
   const emitWebSearch = (event: ProviderWebSearchEvent) =>
     params.callbacks?.onWebSearch?.(event);
-  // An exception that merely LOOKS like an abort (name "AbortError" or
-  // isAbortError's exact message) must not take streaming.ts's silent
-  // user-cancel path unless the caller's signal really is aborted.
   const guardAbortShaped = (e: Error): Error =>
-    params.abortSignal?.aborted ||
-    (e.name !== "AbortError" && e.message !== "Stream aborted.")
-      ? e
-      : new Error(
-          e.message === "Stream aborted."
-            ? "Stream aborted. (no abort was requested; treated as an error)"
-            : e.message,
-          { cause: e },
-        );
+    guardAbortShapedFor(e, params.abortSignal);
   const cacheHints = withPrefixCacheHints(params, {
     replayReasoning: config.replayReasoning,
     bedrockCachePoint: config.bedrockCachePoint,
@@ -648,24 +506,40 @@ export async function streamAiSdk(
   const maxIterations = params.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   let lastFinishReason: string | undefined;
   let lastRawFinishReason: string | undefined;
+  // The usage of each model call whose step has not reported it yet, oldest
+  // first: the SDK may be a call ahead of the parts this loop has read.
+  const unreportedUsage: Array<TokenUsage | null> = [];
+  /**
+   * Reports a step the model finished but the turn did not: its tools
+   * failed, paused or were stopped before its `finish-step`. Nothing is left
+   * of a step that reported for itself, so each step counts once.
+   */
+  const forwardUnfinishedStepUsage = (finishReason: string) => {
+    for (const usage of unreportedUsage.splice(0)) {
+      if (usage) params.callbacks?.onUsage?.(usage, finishReason);
+    }
+  };
 
   try {
-    const result = sdk.streamText({
+    // Everything but the conversation and its step limits, shared by the
+    // answer and its follow-up step.
+    const callOptions = {
       model: sdk.wrapLanguageModel({
         model: config.model,
-        middleware: [providerDeadlines(params.callbacks?.onActivity), quotaRefusalRetries()],
+        middleware: [
+          usageAtModelCallEnd((usage) => unreportedUsage.push(usage)),
+          providerDeadlines(params.callbacks?.onActivity),
+          quotaRefusalRetries(),
+        ],
       }),
       system: params.systemPrompt,
-      messages: cacheHints.messages,
       ...(Object.keys(providerOptions).length
         ? { providerOptions }
         : {}),
-      tools,
       maxOutputTokens: maxOutputTokensFor(
         config.provider,
         config.defaultMaxOutputTokens?.(params.reasoning),
       ),
-      stopWhen: sdk.stepCountIs(maxIterations),
       abortSignal: internalAbort.signal,
       reasoning:
         config.supportsReasoning === false
@@ -684,6 +558,12 @@ export async function streamAiSdk(
       // where it is classified and the caller reports it once
       // (MIKE-BACKEND-C). Every failure still arrives through fullStream.
       onError: () => {},
+    };
+    const result = sdk.streamText({
+      ...callOptions,
+      messages: cacheHints.messages,
+      tools,
+      stopWhen: sdk.stepCountIs(maxIterations),
       ...(config.courtlistenerCitationReminder ||
       params.finishWithoutToolsOnLastStep
         ? {
@@ -699,7 +579,7 @@ export async function streamAiSdk(
                 config.courtlistenerCitationReminder &&
                 usesCourtlistenerTool(steps)
               ) {
-                step.system = `${params.systemPrompt}\n\n${COURTLISTENER_CITATION_REMINDER}`;
+                step.system = withCourtlistenerCitationReminder(params.systemPrompt);
               }
               // Removing tools instead would break providers that reject a
               // history of calls to a tool the request no longer defines.
@@ -715,24 +595,37 @@ export async function streamAiSdk(
         : {}),
     });
 
+    const logRaw = (payload: unknown) => {
+      logRawLlmStream({
+        provider: config.provider,
+        model: config.modelId,
+        iteration: Math.max(0, iteration - 1),
+        label: "ai_sdk_raw",
+        payload,
+      });
+      rawStreamRecorder?.record({
+        iteration: Math.max(0, iteration - 1),
+        label: "ai_sdk_raw",
+        payload,
+      });
+    };
+    const forwardUsage = (
+      part: Extract<AiSdk.TextStreamPart<ToolSet>, { type: "finish-step" }>,
+      finishReason: string = part.finishReason,
+    ) => {
+      // The step reports for itself; nothing of it is left to report.
+      unreportedUsage.shift();
+      const usage = tokenUsageOf(part.usage);
+      if (usage) params.callbacks?.onUsage?.(usage, finishReason);
+    };
+
     for await (const part of result.stream) {
       switch (part.type) {
         case "start-step":
           iteration += 1;
           break;
         case "raw":
-          logRawLlmStream({
-            provider: config.provider,
-            model: config.modelId,
-            iteration: Math.max(0, iteration - 1),
-            label: "ai_sdk_raw",
-            payload: part.rawValue,
-          });
-          rawStreamRecorder?.record({
-            iteration: Math.max(0, iteration - 1),
-            label: "ai_sdk_raw",
-            payload: part.rawValue,
-          });
+          logRaw(part.rawValue);
           break;
         case "text-delta":
           fullText += part.text;
@@ -748,6 +641,14 @@ export async function streamAiSdk(
         case "reasoning-end":
           if (openReasoningBlocks.delete(part.id)) {
             params.callbacks?.onReasoningBlockEnd?.();
+          }
+          break;
+        case "tool-input-start":
+          if (!part.providerExecuted) {
+            params.callbacks?.onToolInputStart?.({
+              id: part.id,
+              name: part.toolName,
+            });
           }
           break;
         case "tool-call": {
@@ -801,22 +702,7 @@ export async function streamAiSdk(
           }
           break;
         case "finish-step":
-          if (
-            part.usage.inputTokens !== undefined ||
-            part.usage.outputTokens !== undefined
-          ) {
-            params.callbacks?.onUsage?.(
-              {
-                inputTokens: part.usage.inputTokens ?? 0,
-                outputTokens: part.usage.outputTokens ?? 0,
-                ...(part.usage.inputTokenDetails?.cacheReadTokens !== undefined &&
-                  { cacheReadTokens: part.usage.inputTokenDetails.cacheReadTokens }),
-                ...(part.usage.inputTokenDetails?.cacheWriteTokens !== undefined &&
-                  { cacheWriteTokens: part.usage.inputTokenDetails.cacheWriteTokens }),
-              },
-              part.finishReason,
-            );
-          }
+          forwardUsage(part);
           lastFinishReason = part.finishReason;
           lastRawFinishReason = part.rawFinishReason;
           break;
@@ -853,9 +739,7 @@ export async function streamAiSdk(
             ? null
             : asProviderStallError(part.reason, config);
           if (stalled) throw stalled;
-          const error = new Error(part.reason || "Stream aborted.");
-          error.name = "AbortError";
-          throw error;
+          throw streamAbortedError(part.reason);
         }
       }
     }
@@ -880,10 +764,121 @@ export async function streamAiSdk(
       if (params.callbacks?.onStopNotice) params.callbacks.onStopNotice(notice);
       else params.callbacks?.onContentDelta?.(notice);
     }
+
+    const followUp = followUpAllowed({
+      notice,
+      lastFinishReason,
+      finishWithoutToolsOnLastStep: params.finishWithoutToolsOnLastStep,
+      iterations: iteration,
+      maxIterations,
+    })
+      ? params.followUp?.(fullText)
+      : null;
+    if (followUp && functionTools?.[followUp.tool]) {
+      try {
+        const answerMessages = await result.responseMessages;
+        // The provider's own search runs wherever it is defined, so it is
+        // defined only when the answer's history already holds its calls.
+        const searched = answerMessages.some(
+          (message) =>
+            message.role === "assistant" &&
+            Array.isArray(message.content) &&
+            message.content.some(
+              (part) =>
+                part.type === "tool-call" &&
+                part.toolName === PROVIDER_WEB_SEARCH_TOOL,
+            ),
+        );
+        const followUpTools = toAiSdkTools(
+          params.tools ?? [],
+          params.runTools,
+          sdk,
+          (error) => {
+            runToolsFailure.first ??= { error };
+            internalAbort.abort();
+          },
+          inputChecker,
+          (name) => name === followUp.tool,
+        );
+        const followUpResult = sdk.streamText({
+          ...callOptions,
+          messages: [
+            ...cacheHints.messages,
+            ...answerMessages,
+            { role: "user", content: followUp.instruction },
+          ],
+          tools:
+            webSearch && searched
+              ? { ...followUpTools, [PROVIDER_WEB_SEARCH_TOOL]: webSearch.tool }
+              : followUpTools,
+          // The step's tool runs; the model is not asked again.
+          stopWhen: sdk.stepCountIs(1),
+        });
+        // Only the step's own tool and its usage are forwarded: its text
+        // and reasoning come after the finished answer and are not part of
+        // it, and no other tool runs in it.
+        for await (const part of followUpResult.stream) {
+          const ownTool =
+            "toolName" in part &&
+            part.toolName === followUp.tool &&
+            !part.providerExecuted;
+          switch (part.type) {
+            case "start-step":
+              iteration += 1;
+              break;
+            case "raw":
+              logRaw(part.rawValue);
+              break;
+            case "tool-input-start":
+              if (ownTool) {
+                params.callbacks?.onToolInputStart?.({
+                  id: part.id,
+                  name: part.toolName,
+                });
+              }
+              break;
+            case "tool-call":
+              if (ownTool) {
+                params.callbacks?.onToolCallStart?.({
+                  id: part.toolCallId,
+                  name: part.toolName,
+                  input: normalizeToolInput(part.input),
+                  ...(part.invalid ? { invalid: true as const } : {}),
+                });
+              }
+              break;
+            case "finish-step":
+              forwardUsage(part, FOLLOW_UP_FINISH_REASON);
+              break;
+            case "tool-error":
+              if (
+                part.providerExecuted ||
+                (part as { dynamic?: boolean }).dynamic === true
+              ) {
+                break;
+              }
+              throw part.error;
+            case "error":
+              throw part.error;
+            case "abort":
+              throw streamAbortedError(part.reason);
+          }
+        }
+      } catch (error) {
+        // The follow-up's model call was made, whatever became of its tool.
+        forwardUnfinishedStepUsage(FOLLOW_UP_FINISH_REASON);
+        // A stop the user asked for still ends the turn. Any other failure
+        // leaves the finished answer as it is.
+        if (params.abortSignal?.aborted) throw error;
+        runToolsFailure.first = null;
+        logFollowUpFailure(config.provider, error);
+      }
+    }
     await rawStreamRecorder?.flush("completed");
     return { fullText };
   } catch (error) {
     internalAbort.abort();
+    forwardUnfinishedStepUsage(INTERRUPTED_FINISH_REASON);
     // Only model-provider failures are eligible for API-key/quota guidance.
     // Tool failures (including pauses) retain their original identity.
     const fatal = runToolsFailure.first
@@ -896,21 +891,44 @@ export async function streamAiSdk(
   }
 }
 
+/** The AI SDK's usage as Mike reports it, or null when it reports none. */
+function tokenUsageOf(
+  usage:
+    | {
+        inputTokens: number | undefined;
+        outputTokens: number | undefined;
+        inputTokenDetails?: {
+          cacheReadTokens: number | undefined;
+          cacheWriteTokens: number | undefined;
+        };
+      }
+    | undefined,
+): TokenUsage | null {
+  if (!usage || (usage.inputTokens === undefined && usage.outputTokens === undefined)) {
+    return null;
+  }
+  return {
+    inputTokens: usage.inputTokens ?? 0,
+    outputTokens: usage.outputTokens ?? 0,
+    ...(usage.inputTokenDetails?.cacheReadTokens !== undefined &&
+      { cacheReadTokens: usage.inputTokenDetails.cacheReadTokens }),
+    ...(usage.inputTokenDetails?.cacheWriteTokens !== undefined &&
+      { cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens }),
+  };
+}
+
 export async function completeAiSdkText(
   params: {
     systemPrompt?: string;
     user: string;
     maxTokens?: number;
     abortSignal?: AbortSignal;
+    onUsage?: (usage: TokenUsage) => void;
   },
   config: AiSdkAdapterConfig,
 ): Promise<string> {
   const { generateText, wrapLanguageModel } = await import("ai");
-  const reasoning =
-    config.supportsReasoning === false
-      ? undefined
-      : normalizeReasoningLevelForModel(config.modelId, "none");
-  const requested = params.maxTokens ?? 512;
+  const reasoning = completionReasoningLevel(config.modelId, config.supportsReasoning);
   let result: Awaited<ReturnType<typeof generateText>>;
   try {
     result = await generateText({
@@ -918,15 +936,8 @@ export async function completeAiSdkText(
       system: params.systemPrompt,
       prompt: params.user,
       abortSignal: params.abortSignal,
-      // Some models cannot turn thinking off ("none" is normalized to the
-      // lowest level they accept), and thinking is output too. Without
-      // headroom a short call — a 64-token title — can spend its whole
-      // allowance thinking and return no text. The cap is only a ceiling, so
-      // the headroom costs nothing unless the model actually uses it.
-      maxOutputTokens:
-        reasoning && reasoning !== "none"
-          ? requested + COMPLETION_REASONING_HEADROOM_TOKENS
-          : requested,
+      // See completionMaxOutputTokens: thinking is output too.
+      maxOutputTokens: completionMaxOutputTokens(params.maxTokens, reasoning),
       reasoning: reasoning as
         | Exclude<NonNullable<StreamChatParams["reasoning"]>, "max">
         | undefined,
@@ -939,13 +950,7 @@ export async function completeAiSdkText(
     // whose key was sent recorded on it for the reporting level.
     throw withKeySource(error, config.keySource, config.provider);
   }
+  const usage = tokenUsageOf(result.totalUsage ?? result.usage);
+  if (usage) params.onUsage?.(usage);
   return result.text;
 }
-
-/**
- * Extra output allowance for one-shot completions on models that always
- * reason (Opus 5.5, Fable 5.1, GPT-6 Astra/Sol 6.1 — directly, or through
- * Bedrock, Vertex, Foundry, Azure or a router). 4,096 matches what
- * @ai-sdk/amazon-bedrock adds on top of a thinking budget for the answer.
- */
-export const COMPLETION_REASONING_HEADROOM_TOKENS = 4_096;

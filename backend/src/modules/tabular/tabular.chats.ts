@@ -104,7 +104,7 @@ When you rely on specific cell content, record it with the cite_sources tool BEF
 Rules:
 - col_index and row_index are 0-based (matching the COL/ROW numbers listed above)
 - Only cite cells you have read via read_table_cells
-- quote should be verbatim text from the cell's summary
+- quote should be one continuous verbatim passage from the cell's summary. Give each further quote its own entry and ref, with its own marker, such as [1][2]
 - Never list the citations or their JSON in the answer. Skip cite_sources when the answer cites nothing
 - Do not fabricate cell content
 - Answer in clear, concise prose. You may use markdown formatting.${
@@ -910,11 +910,14 @@ export async function titleTabularChat(
         reviewTitle: string | null;
         projectName: string | null;
         apiKeys: UserApiKeys;
+        /** The person asking, and the review's workspace. */
+        usage: { userId: string; orgId: string | null };
     },
 ): Promise<string | null> {
     const title = await generateChatTitle(
         args.titleModel,
         args.userContent,
+        { ...args.usage, surface: "chat_title" },
         { reviewTitle: args.reviewTitle, projectName: args.projectName },
         args.apiKeys,
     );

@@ -23,7 +23,7 @@ export type IntakeRuleDraft = {
   assigneeId: string | null;
   /** AI preprocessing: MikeGC answers the request and marks up its documents. */
   preprocess: boolean;
-  /** The workflow or playbook it follows, with its name when known. */
+  /** The skill or playbook it follows, with its name when known. */
   preprocessWith: IntakePreprocessRule | null;
   /**
    * The condition and member it was last saved with; null until it saves.
@@ -325,7 +325,7 @@ function rulesAsSaved(
   return rules.map((rule) => {
     if (!savesRule(rule)) return rule;
     const kept = saved[index++];
-    // The saved rule names its workflow or playbook as the server sees it.
+    // The saved rule names its skill or playbook as the server sees it.
     const named = {
       ...rule,
       preprocessWith: kept.preprocess_with,

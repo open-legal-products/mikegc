@@ -55,3 +55,11 @@ regexes = ['''^0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef$
 [[allowlists]]
 description = "Gmail grant unit-test fixtures (backend/src/modules/intake/__tests__/intake.gmailGrants.test.ts, first committed as 6de039f95): two fake service-account keys whose whole body is the word 'shared' or 'own'. Each alone is too short for the private-key rule; together in one file the rule's match runs from the first BEGIN to the second END. Anchored on the fake body, which no real key can start with."
 regexes = ['''^-----BEGIN PRIVATE KEY-----\\nshared\\n-----END PRIVATE KEY-----\\n",''']
+
+[[allowlists]]
+description = "Pi provider request fixtures: fake OpenCode Go, Azure OpenAI and Azure AI Foundry keys used to prove which auth header each request carries (backend/src/lib/llm/pi/pi.providers.test.ts)"
+regexes = [
+    '''^oc-key-123456$''',
+    '''^az-key-123456$''',
+    '''^af-key-123456$''',
+]

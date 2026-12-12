@@ -24,8 +24,9 @@ cp backend/.env.example backend/.env
 
 Edit `backend/.env`:
 
-- Set `DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET` to
-  separate values generated with `openssl rand -hex 32`.
+- Run `npm run setup:secrets` to fill in `DOWNLOAD_SIGNING_SECRET` and
+  `USER_API_KEYS_ENCRYPTION_SECRET` (or set each to its own
+  `openssl rand -hex 32`). The backend refuses to start without them.
 - Add an Anthropic, Gemini, or OpenAI API key, unless you plan to use Ollama
   exclusively.
 
@@ -126,7 +127,7 @@ confirmation message. Mailpit also captures local email-change and
 password-reset messages, and no email leaves your machine. These links pass
 through `/auth/callback` and return to the relevant app screen.
 
-Confirmation is on by default because project, chat, review, and workflow
+Confirmation is on by default because project, chat, review, and skill
 shares and organization invitations are addressed by email: with autoconfirm
 on, anyone who registers an address first inherits whatever was shared with
 it. The backend also ignores an unconfirmed address when it matches grants and

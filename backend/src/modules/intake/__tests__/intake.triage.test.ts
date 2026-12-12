@@ -108,6 +108,7 @@ describe("choosing the triage model", () => {
     await expect(resolveIntakeModel(db, org, admin, "gpt-6.1-sol")).resolves.toEqual({
       model: "gpt-6.1-sol",
       apiKeys: { openai: "sk-own" },
+      usage: { userId: admin, orgId: org },
     });
   });
   it("runs the chosen model on the organization's keys as the admin who saved the settings", async () => {
@@ -116,6 +117,8 @@ describe("choosing the triage model", () => {
     await expect(resolveIntakeModel(db, org, admin, "gpt-6.1-sol")).resolves.toEqual({
       model: "gpt-6.1-sol",
       apiKeys: { openai: "sk-org" },
+      // The tokens count as that admin's usage in the organization.
+      usage: { userId: admin, orgId: org },
     });
     expect(mocks.getEffectiveApiKeys).toHaveBeenCalledWith(admin, org, db);
   });
@@ -131,8 +134,16 @@ describe("choosing the triage model", () => {
     await expect(resolveIntakeModel(db, org, admin, "claude-haiku-4-5")).resolves.toEqual({
       model: "claude-haiku-4-5",
       apiKeys: undefined,
+      usage: { userId: admin, orgId: org },
     });
     expect(mocks.getEffectiveApiKeys).not.toHaveBeenCalled();
+    // Nobody saved the settings any more (their account is gone): the run is
+    // recorded against no one, which the usage tables do not keep.
+    await expect(resolveIntakeModel(db, org, null, "claude-haiku-4-5")).resolves.toEqual({
+      model: "claude-haiku-4-5",
+      apiKeys: undefined,
+      usage: { userId: "00000000-0000-0000-0000-000000000000", orgId: org },
+    });
     mocks.envApiKeys.mockReturnValue({});
     await expect(resolveIntakeModel(db, org, null, "claude-haiku-4-5")).resolves.toBeNull();
   });

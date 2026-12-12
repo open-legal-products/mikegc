@@ -35,7 +35,7 @@ export type ToolCallBatchResult = {
   docsCreated: DocCreatedResult[];
   documentSearchEvents: DocumentSearchEvent[];
   docsReplicated: DocReplicatedResult[];
-  workflowsApplied: { workflow_id: string; title: string }[];
+  skillsApplied: { skill_id: string; title: string }[];
   docsEdited: DocEditedResult[];
   askInputsEvents: AskInputsEvent[];
   textCardEvents: TextCardEvent[];
@@ -60,7 +60,7 @@ export function emptyToolCallBatchResult(): ToolCallBatchResult {
     docsCreated: [],
     documentSearchEvents: [],
     docsReplicated: [],
-    workflowsApplied: [],
+    skillsApplied: [],
     docsEdited: [],
     askInputsEvents: [],
     textCardEvents: [],

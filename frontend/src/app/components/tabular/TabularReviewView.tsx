@@ -1,4 +1,6 @@
 "use client";
+import { PageSheet } from "@/app/components/shared/PageSheet";
+import { useIsDesktop } from "@/app/hooks/useIsDesktop";
 import { BACKEND_REPORTING_OWNER } from "@mike/client";
 
 import { RowActionMenuItems } from "@/app/components/shared/RowActions";
@@ -52,10 +54,10 @@ import type {
     TabularCell,
     TabularReview,
     TabularReviewRow,
-    Workflow,
+    Skill,
 } from "../shared/types";
 import { AddColumnModal } from "./AddColumnModal";
-import { TRWorkflowModal } from "./TRWorkflowModal";
+import { TRSkillModal } from "./TRSkillModal";
 import { AddDocumentsModal } from "../modals/AddDocumentsModal";
 import { AccessModal } from "../modals/AccessModal";
 import { PermissionDeniedPopup } from "../popups/PermissionDeniedPopup";
@@ -107,7 +109,6 @@ import {
 import { PageHeader } from "../shared/PageHeader";
 import { TableToolbar } from "../shared/TableToolbar";
 import { TabPillButtonUI } from "@mike/ui";
-import { LIQUID_GLASS_SUBTLE_CLASS } from "@/app/components/ui/liquid-surface";
 import { ModelToggle } from "../assistant/ModelToggle";
 import {
     type NoModelsReason,
@@ -124,6 +125,8 @@ interface Props {
 
 /** Display a review grid and resume its active generation through the latest stream handler. */
 export function TRView({ reviewId, projectId }: Props) {
+    // Where the chat goes: its own sheet from md up, the table's place below.
+    const isDesktop = useIsDesktop();
     const configuredModels = useConfiguredModels();
     const configuredModelIds = useMemo(
         () => configuredModels.map((model) => model.id),
@@ -176,8 +179,8 @@ export function TRView({ reviewId, projectId }: Props) {
     const [accessOrgId, setAccessOrgId] = useState<string | null | undefined>(
         undefined,
     );
-    const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
-    const [applyingWorkflow, setApplyingWorkflow] = useState(false);
+    const [skillModalOpen, setSkillModalOpen] = useState(false);
+    const [applyingSkill, setApplyingSkill] = useState(false);
     const [deleteReviewConfirmOpen, setDeleteReviewConfirmOpen] =
         useState(false);
     const [deleteReviewStatus, setDeleteReviewStatus] = useState<
@@ -195,7 +198,6 @@ export function TRView({ reviewId, projectId }: Props) {
               sheet?: string;
               cell?: string;
               documentId?: string;
-              citationRef: number;
           }
         | undefined
     >(undefined);
@@ -1622,20 +1624,20 @@ export function TRView({ reviewId, projectId }: Props) {
         }
     }
 
-    function requestWorkflow() {
-        if (!requireStructure("apply a workflow")) return;
-        setWorkflowModalOpen(true);
+    function requestSkill() {
+        if (!requireStructure("apply a skill")) return;
+        setSkillModalOpen(true);
     }
 
-    async function handleApplyWorkflow(workflow: Workflow) {
-        if (!workflow.columns_config?.length) return;
-        const nextColumns = workflow.columns_config.map((column, index) => ({
+    async function handleApplySkill(skill: Skill) {
+        if (!skill.columns_config?.length) return;
+        const nextColumns = skill.columns_config.map((column, index) => ({
             ...column,
             index,
         }));
         const previousColumns = columnsRef.current;
         const previousCells = cellStore.values();
-        setApplyingWorkflow(true);
+        setApplyingSkill(true);
         applyColumns(() => nextColumns);
         setCells([]);
         try {
@@ -1652,14 +1654,14 @@ export function TRView({ reviewId, projectId }: Props) {
                     notifyError(err, {
                         action: "clear the previous results",
                         fallback:
-                            "The workflow's columns were applied, but the old results could not be cleared. Clear them from the Actions menu.",
+                            "The skill's columns were applied, but the old results could not be cleared. Clear them from the Actions menu.",
                     });
                 }
             }
             // The writes succeeded. A failed read must not roll them back
             // locally or offer to repeat them (and clear newly generated cells).
-            setWorkflowModalOpen(false);
-            const refreshAppliedWorkflow = async () => {
+            setSkillModalOpen(false);
+            const refreshAppliedSkill = async () => {
                 try {
                     const detail = await getTabularReview(reviewId);
                     setReview(detail.review);
@@ -1667,25 +1669,25 @@ export function TRView({ reviewId, projectId }: Props) {
                     setCells(detail.cells);
                 } catch (err) {
                     notifyError(err, {
-                        action: "refresh the applied workflow",
-                        fallback: "The workflow was applied, but the latest results could not be loaded.",
-                        onRetry: refreshAppliedWorkflow,
+                        action: "refresh the applied skill",
+                        fallback: "The skill was applied, but the latest results could not be loaded.",
+                        onRetry: refreshAppliedSkill,
                     });
                 }
             };
-            await refreshAppliedWorkflow();
+            await refreshAppliedSkill();
         } catch (err) {
             applyColumns(() => previousColumns);
             setCells(previousCells);
             notifyError(err, {
-                action: "apply the workflow",
-                supportNote: `Workflow ${workflow.metadata.title}`,
+                action: "apply the skill",
+                supportNote: `Skill ${skill.metadata.title}`,
                 onRetry: () => {
-                    void handleApplyWorkflow(workflow);
+                    void handleApplySkill(skill);
                 },
             });
         } finally {
-            setApplyingWorkflow(false);
+            setApplyingSkill(false);
         }
     }
 
@@ -1695,8 +1697,13 @@ export function TRView({ reviewId, projectId }: Props) {
         : rows;
 
     return (
-        <div className="flex h-full overflow-hidden">
-            <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex h-full overflow-hidden max-md:flex-col">
+            {/* Beside the chat's sheet, the same 8px gap as from the sidebar.
+                On a small screen the chat takes the table's place, so the page
+                is only as tall as what is left of it. */}
+            <PageSheet
+                className={chatOpen ? "max-md:flex-none md:mr-2" : undefined}
+            >
                 <input
                     ref={reviewFileUploadInputRef}
                     type="file"
@@ -1815,9 +1822,9 @@ export function TRView({ reviewId, projectId }: Props) {
                                                 disabled: !roleKnown,
                                             },
                                             {
-                                                label: "Apply workflow",
+                                                label: "Apply skill",
                                                 icon: WandSparkles,
-                                                onSelect: requestWorkflow,
+                                                onSelect: requestSkill,
                                                 disabled: !roleKnown,
                                             },
                                             {
@@ -1888,7 +1895,7 @@ export function TRView({ reviewId, projectId }: Props) {
                     ]}
                 />
 
-                {/* Toolbar + table column, chat panel beside it */}
+                {/* Toolbar + table column */}
                 <div className="flex flex-1 overflow-hidden">
                     {/* On mobile the chat panel replaces the table entirely */}
                     <div
@@ -1903,18 +1910,11 @@ export function TRView({ reviewId, projectId }: Props) {
                                     <fieldset
                                         disabled={loading}
                                         aria-label="Review generation"
-                                        // The group owns the glass surface; its buttons only add hover states.
-                                        className={[
-                                            `flex h-7 min-w-0 max-w-full items-center rounded-full p-0 ${LIQUID_GLASS_SUBTLE_CLASS}`,
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-shadow-subtle:none]",
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-background-subtle:transparent]",
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-border-subtle:transparent]",
-                                        ].join(" ")}
+                                        className="flex h-7 min-w-0 max-w-full items-center gap-1.5"
                                     >
                                         <ModelToggle
                                             toolbar
                                             tone="default"
-                                            triggerClassName="rounded-r-none"
                                             value={tabularModel}
                                             onChange={(model) =>
                                                 void handleReviewModelChange(
@@ -1946,7 +1946,7 @@ export function TRView({ reviewId, projectId }: Props) {
                                                       ? "Stop generation"
                                                       : "Run review"
                                             }
-                                            className="shrink-0 whitespace-nowrap rounded-l-none"
+                                            className="shrink-0 whitespace-nowrap"
                                         >
                                             {stoppingGeneration ? (
                                                 <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
@@ -2080,7 +2080,6 @@ export function TRView({ reviewId, projectId }: Props) {
                                         cell,
                                         page,
                                         quote,
-                                        citationRef,
                                         sheet,
                                         citationCell,
                                         documentId,
@@ -2092,7 +2091,6 @@ export function TRView({ reviewId, projectId }: Props) {
                                             sheet,
                                             cell: citationCell,
                                             documentId,
-                                            citationRef,
                                         });
                                         setExpandedDocumentId(undefined);
                                     }}
@@ -2112,19 +2110,24 @@ export function TRView({ reviewId, projectId }: Props) {
                             </DocumentWorkspaceScope>
                         </div>
                     </div>
-                    {chatOpen && (
-                        <TRChatPanel
-                            reviewId={reviewId}
-                            reviewTitle={review?.title ?? null}
-                            projectName={project?.name ?? null}
-                            onCitationClick={handleTabularCitationClick}
-                            initialChatId={selectedChatId}
-                            onChatIdChange={setSelectedChatId}
-                            canSend={roleKnown ? canEditContent : null}
-                        />
-                    )}
                 </div>
-            </div>
+            </PageSheet>
+            {/* Beside the table on its own sheet from md up; in the table's
+                place on a small screen. One element for both: moving it would
+                remount it when the window crosses md, and lose the open
+                conversation, its draft and a response on its way. */}
+            {chatOpen && (
+                <TRChatPanel
+                    reviewId={reviewId}
+                    placement={isDesktop ? "sheet" : "inline"}
+                    reviewTitle={review?.title ?? null}
+                    projectName={project?.name ?? null}
+                    onCitationClick={handleTabularCitationClick}
+                    initialChatId={selectedChatId}
+                    onChatIdChange={setSelectedChatId}
+                    canSend={roleKnown ? canEditContent : null}
+                />
+            )}
 
             {/* Cell detail side panel */}
             {expandedCell &&
@@ -2187,7 +2190,6 @@ export function TRView({ reviewId, projectId }: Props) {
                             citationDocumentId={
                                 expandedCellCitation?.documentId
                             }
-                            citationRef={expandedCellCitation?.citationRef}
                         />
                     );
                 })()}
@@ -2289,13 +2291,13 @@ export function TRView({ reviewId, projectId }: Props) {
                 }}
             />
 
-            <TRWorkflowModal
-                open={workflowModalOpen}
+            <TRSkillModal
+                open={skillModalOpen}
                 onClose={() => {
-                    if (applyingWorkflow) return;
-                    setWorkflowModalOpen(false);
+                    if (applyingSkill) return;
+                    setSkillModalOpen(false);
                 }}
-                onApply={handleApplyWorkflow}
+                onApply={handleApplySkill}
                 breadcrumbs={[
                     ...(project
                         ? [
@@ -2308,9 +2310,9 @@ export function TRView({ reviewId, projectId }: Props) {
                         : []),
                     "Tabular Reviews",
                     review?.title || "Untitled Review",
-                    "Add workflow",
+                    "Add skill",
                 ]}
-                applying={applyingWorkflow}
+                applying={applyingSkill}
             />
 
             <ConfirmPopup

@@ -17,6 +17,7 @@ import {
   FolderMinus,
   FolderOutput,
   FolderPlus,
+  ListChecks,
   Plus,
   Trash2,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import {
   PLAYBOOK_SIDE_HEADER_CLASS,
   PLAYBOOK_SIDE_LIST_CLASS,
   PLAYBOOK_SIDE_TITLE_CLASS,
+  PLAYBOOK_PANE_SURFACE_CLASS,
 } from "./playbookPaneStyles";
 import {
   PlaybookRuleForm,
@@ -38,7 +40,6 @@ import {
   type UndoableRuleChange,
 } from "./PlaybookRuleForm";
 import { EmptyState } from "@/app/components/ui/empty-state";
-import { EDITOR_SURFACE_CLASS } from "@/app/components/ui/liquid-surface";
 import { dismissToast, showToast } from "@/app/components/ui/toast";
 import {
   HeaderActionsMenu,
@@ -217,9 +218,13 @@ export function PlaybookEditor({
   /**
    * A row's menu in the list. A rule's offers what acts on it, and takes it
    * out of its topic; dragging reorders it and puts it into a topic. Clicking
-   * the row already opens the rule.
+   * the row already opens the rule. The list's own menu leaves out adding a
+   * rule where the + beside it already does that.
    */
-  function menuActions(target: ContextTarget): HeaderActionsMenuItem[] {
+  function menuActions(
+    target: ContextTarget,
+    { addRule: withAddRule = true }: { addRule?: boolean } = {},
+  ): HeaderActionsMenuItem[] {
     if (target.ruleId) {
       const ruleId = target.ruleId;
       const [duplicate, remove] = openRuleActions(ruleId);
@@ -256,7 +261,16 @@ export function PlaybookEditor({
       ];
     }
     return [
-      { label: "Add rule", icon: Plus, disabled, onSelect: () => addRule() },
+      ...(withAddRule
+        ? [
+            {
+              label: "Add rule",
+              icon: Plus,
+              disabled,
+              onSelect: () => addRule(),
+            },
+          ]
+        : []),
       { label: "Add topic", icon: FolderPlus, disabled, onSelect: addTopic },
     ];
   }
@@ -383,11 +397,12 @@ export function PlaybookEditor({
     current.onSelectRule(ruleId);
   }
 
-  const replaceRuleWithUndo: UndoableRuleChange = (next, message, undo) => {
+  const replaceRuleWithUndo: UndoableRuleChange = (next, notice, undo) => {
     replaceRule(next);
     const toastId = showToast({
       tone: "info",
-      message,
+      title: notice.title,
+      message: notice.message,
       durationMs: 8000,
       actions: [
         {
@@ -450,9 +465,9 @@ export function PlaybookEditor({
               className={`pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-blue-500 ${dropTarget.position === "before" ? "top-0" : "bottom-0"}`}
             />
           )}
-          <span
+          <ListChecks
             aria-hidden="true"
-            className="h-1 w-1 justify-self-center rounded-full bg-current opacity-50"
+            className="h-3 w-3 justify-self-center opacity-60"
           />
           <span className="min-w-0 truncate">{name}</span>
         </button>
@@ -486,7 +501,7 @@ export function PlaybookEditor({
             )
               setDropTarget(null);
           }}
-          className={`flex min-h-0 min-w-0 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${EDITOR_SURFACE_CLASS} ${dropTarget?.topicId === null && !dropTarget.ruleId ? "ring-2 ring-inset ring-blue-500/40" : ""}`}
+          className={`flex min-h-0 min-w-0 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${PLAYBOOK_PANE_SURFACE_CLASS} ${dropTarget?.topicId === null && !dropTarget.ruleId ? "ring-2 ring-inset ring-blue-500/40" : ""}`}
         >
           <div
             className={`flex items-center justify-between gap-2 ${PLAYBOOK_SIDE_HEADER_CLASS}`}
@@ -499,7 +514,8 @@ export function PlaybookEditor({
                 onCloseAutoFocus={(event) => {
                   if (newTopicId) event.preventDefault();
                 }}
-                items={menuActions({ topicId: null })}
+                // The + beside it adds a rule.
+                items={menuActions({ topicId: null }, { addRule: false })}
               />
               <TextButtonUI
                 size="icon-xs"
@@ -639,7 +655,7 @@ export function PlaybookEditor({
     >
       <section
         aria-label="Rule editor"
-        className={`@container flex min-h-0 min-w-0 flex-col overflow-hidden ${EDITOR_SURFACE_CLASS}`}
+        className={`@container flex min-h-0 min-w-0 flex-col overflow-hidden ${PLAYBOOK_PANE_SURFACE_CLASS}`}
       >
         {selectedRule && (
           <fieldset
@@ -693,7 +709,8 @@ export function PlaybookEditor({
             {RULE_FORM_TABS.map((tab) => (
               <TabPillButtonUI
                 key={tab.id}
-                surface="flat"
+                // Styled like the page toolbar's tabs.
+                surface="plain"
                 active={ruleTab === tab.id}
                 onClick={() => {
                   setRuleTab(tab.id);

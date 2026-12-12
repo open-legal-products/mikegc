@@ -6,6 +6,7 @@ import {
   type ChatMessage,
 } from "./types";
 import { REASONING_LEVELS, type ReasoningLevel } from "../../../lib/llm/types";
+import { isUuid } from "../../../lib/uuid";
 
 type ValidationResult<T> =
   | { ok: true; value: T }
@@ -106,11 +107,18 @@ function parseMessageFiles(
 
     let documentId: string | undefined;
     if (file.document_id !== undefined) {
+      // documents.id is a uuid column. An id that is not one makes the
+      // document lookup fail for its whole batch, and a continuation stores
+      // these ids on the chat, so it would fail on every later turn too.
+      const documentIdDetail = `messages[${messageIndex}].files[${fileIndex}].document_id must be a UUID`;
       const parsedDocumentId = parseNonEmptyString(
         file.document_id,
-        `messages[${messageIndex}].files[${fileIndex}].document_id must be a non-empty string`,
+        documentIdDetail,
       );
       if (!parsedDocumentId.ok) return parsedDocumentId;
+      if (!isUuid(parsedDocumentId.value)) {
+        return { ok: false, detail: documentIdDetail };
+      }
       documentId = parsedDocumentId.value;
     }
 
@@ -149,12 +157,12 @@ function parseMessageFiles(
   return { ok: true, value: files };
 }
 
-/** A picked workflow, playbook or intake request: `{ id, title }`. */
-function parseMessageWorkflow(
+/** A picked skill, playbook or intake request: `{ id, title }`. */
+function parseMessageSkill(
   value: unknown,
   messageIndex: number,
-  field: "workflow" | "playbook" | "intake" = "workflow",
-): ValidationResult<NonNullable<ChatMessage["workflow"]>> {
+  field: "skill" | "playbook" | "intake" = "skill",
+): ValidationResult<NonNullable<ChatMessage["skill"]>> {
   if (!isRecord(value)) {
     return {
       ok: false,
@@ -211,16 +219,16 @@ export function parseChatMessages(
       files = parsedFiles.value;
     }
 
-    let workflow: ChatMessage["workflow"];
-    if (message.workflow !== undefined) {
-      const parsedWorkflow = parseMessageWorkflow(message.workflow, index);
-      if (!parsedWorkflow.ok) return parsedWorkflow;
-      workflow = parsedWorkflow.value;
+    let skill: ChatMessage["skill"];
+    if (message.skill !== undefined) {
+      const parsedSkill = parseMessageSkill(message.skill, index);
+      if (!parsedSkill.ok) return parsedSkill;
+      skill = parsedSkill.value;
     }
 
     let playbook: ChatMessage["playbook"];
     if (message.playbook !== undefined) {
-      const parsedPlaybook = parseMessageWorkflow(
+      const parsedPlaybook = parseMessageSkill(
         message.playbook,
         index,
         "playbook",
@@ -231,7 +239,7 @@ export function parseChatMessages(
 
     let intake: ChatMessage["intake"];
     if (message.intake !== undefined) {
-      const parsedIntake = parseMessageWorkflow(message.intake, index, "intake");
+      const parsedIntake = parseMessageSkill(message.intake, index, "intake");
       if (!parsedIntake.ok) return parsedIntake;
       intake = parsedIntake.value;
     }
@@ -240,7 +248,7 @@ export function parseChatMessages(
       role,
       content: message.content,
       ...(files ? { files } : {}),
-      ...(workflow ? { workflow } : {}),
+      ...(skill ? { skill } : {}),
       ...(playbook ? { playbook } : {}),
       ...(intake ? { intake } : {}),
     });

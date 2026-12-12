@@ -68,7 +68,11 @@ const onRequest = (overrides: Partial<AgentRequest> = {}): AgentContext => ({
   ],
   sentAt: new Date("2026-11-02T09:20:00Z"),
 });
-const model = { model: "claude-haiku-4-5", apiKeys: undefined };
+const model = {
+  model: "claude-haiku-4-5",
+  apiKeys: undefined,
+  usage: { userId: "00000000-0000-4000-8000-000000000002", orgId: "00000000-0000-4000-8000-000000000001" },
+};
 
 async function run(context: AgentContext, ...steps: ScriptedCall[][]) {
   const script = scripted(steps);
@@ -328,15 +332,19 @@ describe("the loop", () => {
   it("keeps what the tools accepted before a failure", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const script = scripted([[recordCall()]]);
+    let usage: unknown;
     const plan = await runIntakeAgent({
       context: inThread(),
       rules,
       model,
       stream: async (params) => {
+        usage = params.usage;
         await script.stream(params);
         throw new Error("timeout");
       },
     });
+    // The run's tokens count as the usage of the person intake runs as.
+    expect(usage).toEqual({ ...model.usage, surface: "intake_agent" });
     expect(plan.record?.subject).toBe("Review Supplier Co NDA");
     expect(plan.rule).toBeNull();
     warn.mockRestore();

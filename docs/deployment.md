@@ -186,7 +186,7 @@ the local demo keys are accepted. A production deployment is affected when:
      `PGRST_JWT_SECRET` in `docker-compose.yml` with the new secret (all three
      must match).
   3. Put the two keys in the compose-root `.env`, which the backend and
-     `workflow-sync` read in place of their demo defaults.
+     `skill-sync` read in place of their demo defaults.
   4. Restart the stack. Access tokens issued under the old secret stop
      validating, so users may have to sign in again; stored data is
      unaffected.
@@ -224,12 +224,12 @@ existing installation in this order:
    `get_projects_overview` argument. Starting the new backend before these
    migrations makes those requests fail.
 3. Reload the PostgREST schema cache after the migrations (`notify pgrst,
-   'reload schema';` in SQL), run the workflow sync release job described
+   'reload schema';` in SQL), run the skill sync release job described
    below, and deploy the backend and any separate workers.
 4. Deploy the frontend and Word add-in. Check project-directory search,
    document conversion completion, and reopening an existing Word chat.
 
-Compose's `db-init` and `workflow-sync` dependencies perform the database and
+Compose's `db-init` and `skill-sync` dependencies perform the database and
 catalog steps before starting the backend. Manual or independently hosted
 components need the same ordering. A new frontend can poll an older backend
 using individual document reads when its batch endpoint is unavailable.
@@ -268,6 +268,44 @@ publication outcome is unknown (a lost response or timeout) is kept and may
 remain an unreferenced object. Never remove an object merely because a review
 row is missing after a timeout: history can be deleted after a successful
 publication while its document version stays.
+
+### Workflows renamed to skills
+
+`20261210_02_rename_workflows_to_skills.sql` renames the workflow tables,
+columns and functions to their skill names (`workflows` becomes `skills`,
+`workflow_id` becomes `skill_id`, and so on) and converts the stored values
+that used the old name. The backend before this release cannot find its tables
+once the migration has run, and the backend from this release cannot find them
+before it, so this upgrade is not a rolling one: stop the API and worker
+processes, apply the migration, reload the PostgREST schema cache, then start
+the new backend, frontend and Word add-in together. A backend rollback needs a
+database restore; take the backup first.
+
+The migration rewrites saved answers that applied a workflow, so on a large
+`chat_messages` table it runs for as long as one pass over that table takes.
+
+`20261212_01_intake_after_skills_rename.sql` is MikeGC's half of the same
+upgrade and runs straight after it. The rename re-creates functions that
+carry intake rules here, and leaves intake's own objects on the old names; this
+migration puts the intake rules back and stores a rule's preprocessing kind as
+`skill` instead of `workflow`. MikeGC's copy of `20261210_02` differs from
+upstream Mike's in one line: it keeps `intake_attachment` among the document
+kinds, without which it fails on a database that holds an intake attachment.
+
+What changes for an operator:
+
+- The API paths are `/skills` and `/skill-addons`. The web app redirects
+  `/workflows` pages to `/skills`.
+- The release job is `npm run sync:skills`, and the Compose service is
+  `skill-sync`. `npm run sync:workflows` still runs the same job.
+- `WORKFLOW_CONTRIBUTIONS_ENABLED` and
+  `NEXT_PUBLIC_WORKFLOW_CONTRIBUTIONS_ENABLED` are now
+  `SKILL_CONTRIBUTIONS_ENABLED` and `NEXT_PUBLIC_SKILL_CONTRIBUTIONS_ENABLED`.
+  The old names are read when the new ones are unset.
+- `MIKE_WORKFLOWS_REPOSITORY`, `MIKE_WORKFLOWS_REF` and
+  `MIKE_WORKFLOWS_GITHUB_TOKEN` keep their names: they name the
+  `mike-workflows` repository the catalog comes from. Object-storage keys
+  under `workflow-references/` and `mike-workflows/` are unchanged too.
 
 ### Adopting the ledger on an older deployment
 
@@ -347,21 +385,29 @@ add them to the organization) if they should still have it, and otherwise do
 nothing. The table is a record, not a queue — nothing reads it, and rows may
 be deleted once every recipient has been dealt with.
 
-Apply the workflow catalog migration before deploying the matching backend
+Apply the skill catalog migration before deploying the matching backend
 release, then run the dedicated ingestion job from the built backend artifact:
 
 ```bash
 cd backend
-npm run sync:workflows
+npm run sync:skills
 ```
 
 The job resolves `MIKE_WORKFLOWS_REF`, downloads and validates the raw
 `open-legal-products/mikegc-workflows` archive, uploads reference assets to the
 configured S3-compatible storage, and transactionally replaces the active
-`mike_workflows` catalog. Temporary archive and JSON files are deleted when the
+`mike_skills` catalog. Temporary archive and JSON files are deleted when the
 job exits. Run this as a release job before directing traffic to the new
 backend; backend startup itself only reads the database. Docker Compose runs
 this sequence automatically for local/self-hosted deployments.
+
+The commit lookup uses GitHub's REST API, which allows 60 anonymous requests
+an hour per source address. Set `MIKE_WORKFLOWS_GITHUB_TOKEN` (a token with no
+scopes is enough) when the job reports that the limit is exhausted. If GitHub
+refuses, cannot be reached, or cuts a response off after answering, and
+`mike_skills` already holds active skills, the job keeps them, logs a
+warning and exits 0, so the backend starts on the previous catalog. On a first
+install, with no active skills, the job still fails.
 
 ## Document parsing resources
 
@@ -553,8 +599,16 @@ The Express process also runs a durable upload-processing pool. By default,
 each backend replica claims up to 8 jobs concurrently while PostgreSQL limits
 each user to two active jobs across all replicas. Override these defaults with
 `UPLOAD_PROCESSING_CONCURRENCY` (capped at 64) and
-`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`; every claim loop polls the database,
-so raising the pool raises idle query load in proportion. Workers claim jobs
+`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`. One loop per replica claims for the
+whole pool, so the pool size does not change idle query load. When the API and
+the worker share a process (`WORKERS_MODE=thread` or `inline`), the API signals
+the worker as it queues a job and the worker signals itself when a retry comes
+due, so jobs are claimed at once and the empty queue is only polled as a
+backstop, slowing from once a second to once every 15 seconds. A standalone
+worker process (`WORKERS_MODE=none`) hears no signal and polls once a second.
+With several replicas, a job is claimed at once by the replica that queued it;
+only when that replica's pool is full does it wait for another replica's next
+poll, at most 15 seconds. Workers claim jobs
 with database leases, retry a failed file up to three times, and clean expired,
 cancelled, and terminally failed temporary objects. A single document
 conversion is killed after `UPLOAD_CONVERT_TIMEOUT_MS` (default 120000, clamped
@@ -835,8 +889,8 @@ these bundles, so browser errors are readable, and the release
 convenience tags for trying things out; production deployments pin a version,
 and a published version is never rebuilt (a fix is a new patch version).
 `docker compose up --build` still builds from the checkout for development and
-for anyone who patches the code; those images report as `mike@0.0.0...` unless
-you pass `MIKE_VERSION` and `GIT_SHA`. A local build reuses whatever
+for anyone who patches the code; those images report as `mike@<version>`
+from the checked-out `VERSION`, with no commit unless you pass `GIT_SHA`. A local build reuses whatever
 `node:22-slim` Docker has cached, and an old cached base can be older than
 the Node 22.19 the images need; run `docker compose build --pull` before `up` to
 refresh it. The backend image
