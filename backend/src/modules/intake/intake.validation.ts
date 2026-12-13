@@ -182,7 +182,7 @@ export const intakeAutomationUpdate = z
             preprocess: z.boolean().default(false),
             preprocess_with: z
               .object({
-                kind: z.enum(["workflow", "playbook"]),
+                kind: z.enum(["skill", "playbook"]),
                 id: z.string().trim().min(1).max(200),
                 // Shown to the reader; the saved reference is kind and id.
                 name: z.string().max(500).nullable().optional(),

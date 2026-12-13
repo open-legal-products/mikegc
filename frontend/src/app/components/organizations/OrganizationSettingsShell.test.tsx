@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { SettingsOverview } from "@/app/components/settings/SettingsOverview";
@@ -127,6 +127,7 @@ describe("the sections each role is offered", () => {
       "General",
       "Profile",
       "Members",
+      "Usage",
       "Audit log",
       "Model Preferences",
       "API Keys",
@@ -149,6 +150,7 @@ describe("the sections each role is offered", () => {
       "General",
       "Profile",
       "Members",
+      "Usage",
       "Audit log",
       "Model Preferences",
       "API Keys",
@@ -161,7 +163,7 @@ describe("the sections each role is offered", () => {
     mocks.organizations = [{ id: "org-1", name: "Elite Law LLP", role: "member" }];
     renderOverview();
     await screen.findByText("section for Elite Law LLP");
-    expect(sections()).toEqual(["General", "Members"]);
+    expect(sections()).toEqual(["General", "Members", "Usage"]);
   });
 
   it("offers nothing before the caller's role is known, holding the cards' place", () => {
@@ -186,7 +188,7 @@ describe("the sections each role is offered", () => {
     mocks.role = "member";
     await act(() => latest.reload());
 
-    expect(sections()).toEqual(["General", "Members"]);
+    expect(sections()).toEqual(["General", "Members", "Usage"]);
   });
 });
 
@@ -339,19 +341,25 @@ describe("the search", () => {
     const user = userEvent.setup();
     renderShell();
     await screen.findByText("section for Elite Law LLP");
-    await user.click(screen.getByRole("button", { name: "Search Organization" }));
-    await user.type(screen.getByRole("searchbox"), "api key");
-    expect(screen.getByText(/No settings match/)).toBeInTheDocument();
+    // On the overview the search is a field under the heading.
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search Organization" }),
+      "api key",
+    );
+    // A member sees how their own keys were used, never the keys themselves.
+    const results = screen.getByLabelText("Settings search results");
+    expect(within(results).queryByText("Organization providers")).toBeNull();
+    expect(within(results).getByText("Usage")).toBeInTheDocument();
   });
 
   it("opens a section from what an owner types", async () => {
     const user = userEvent.setup();
     renderShell();
     await screen.findByText("section for Elite Law LLP");
-    await user.click(
-      screen.getByRole("button", { name: "Search Organization Settings" }),
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search Organization Settings" }),
+      "api key",
     );
-    await user.type(screen.getByRole("searchbox"), "api key");
     await user.keyboard("{Enter}");
     expect(mocks.push).toHaveBeenCalledWith(
       "/organizations/org-1/settings/providers",

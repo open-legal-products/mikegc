@@ -143,7 +143,7 @@ interface Props {
     claimCreated: (chatId: string) => boolean;
     /**
      * The chat beside the primary one. It is not the chat the sidebar
-     * highlights, takes no workflow hand-off, and falls back to a new chat in
+     * highlights, takes no skill hand-off, and falls back to a new chat in
      * place rather than leaving the workspace.
      */
     isSideChat?: boolean;
@@ -167,6 +167,7 @@ interface Props {
     onDocClick: (document: Document) => void;
     onCitationClick: (
         citation: Citation,
+        siblings: Citation[],
         showQuotes?: boolean,
     ) => void | Promise<void>;
     onCaseClick: NonNullable<AssistantMessageProps["onCaseClick"]>;
@@ -280,7 +281,7 @@ export function ProjectChatPanel({
         setNewChatMessages,
         renameChat: renameChatInHistory,
     } = useChatHistoryContext();
-    // A workflow hands its first message to the primary chat only.
+    // A skill hands its first message to the primary chat only.
     const [initialMessages] = useState<Message[]>(
         isSideChat ? [] : (newChatMessages ?? []),
     );
@@ -858,7 +859,7 @@ export function ProjectChatPanel({
                                         <UserMessage
                                             content={msg.content ?? ""}
                                             files={msg.files}
-                                            workflow={msg.workflow}
+                                            skill={msg.skill}
                                             onFileClick={(file) => {
                                                 if (!file.document_id) return;
                                                 onOpenDocument({
@@ -890,6 +891,7 @@ export function ProjectChatPanel({
                                         onOpenCitationSource={(citation) => {
                                             void onCitationClick(
                                                 citation,
+                                                [],
                                                 false,
                                             );
                                         }}

@@ -70,6 +70,7 @@ describe("SettingsLayout", () => {
         "Features",
         "Model Preferences",
         "API Keys",
+        "Usage",
         "Privacy & Data",
     ];
 
@@ -97,11 +98,14 @@ describe("SettingsLayout", () => {
     it("shows the organization's Features and Model Preferences to its owners and admins, but not its keys", () => {
         settingsScope.current = { kind: "organization", orgName: "Acme LLP" };
         renderOverview();
-        // An organization's keys and intake are managed only in its own
+        // An organization's keys, their usage and intake are managed only in its own
         // settings.
         expect(sectionNames("Workspace")).toEqual(
             WORKSPACE_SECTIONS.filter(
-                (section) => section !== "API Keys" && section !== "Intake",
+                (section) =>
+                    section !== "API Keys" &&
+                    section !== "Usage" &&
+                    section !== "Intake",
             ),
         );
     });

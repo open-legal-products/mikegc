@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   getEffectiveApiKeys: vi.fn(),
   envApiKeys: vi.fn(),
   getPlaybook: vi.fn(),
-  getWorkflowDetail: vi.fn(),
+  getSkillDetail: vi.fn(),
   PlaybookRequestError: class extends Error {},
   userId: "",
 }));
@@ -23,8 +23,8 @@ vi.mock("../../playbooks/playbooks.service", () => ({
   playbookFindingEdits: vi.fn(),
   reviewWithPlaybook: vi.fn(),
 }));
-vi.mock("../../workflows/workflows.service", () => ({
-  getWorkflowDetail: mocks.getWorkflowDetail,
+vi.mock("../../skills/skills.service", () => ({
+  getSkillDetail: mocks.getSkillDetail,
 }));
 vi.mock("../../../lib/providerCredentials/index", () => ({
   getEffectiveApiKeys: mocks.getEffectiveApiKeys,
@@ -466,6 +466,17 @@ describe("the intake mailbox", () => {
     });
     expect(result).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/tenant ID, client ID and secret/) });
     expect(row().email_provider).toBeNull();
+  });
+  it("refuses an overlong address before matching it against the address pattern", async () => {
+    // The pattern backtracks over a long run of dots that ends in a second
+    // "@": about 13 seconds for this value, during which nothing else runs.
+    const started = performance.now();
+    const result = await connectIntakeMailbox(memory.db, scope(owner), {
+      provider: "gmail",
+      mailbox: `a@${".".repeat(100_000)}@`,
+    });
+    expect(result).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/intake address/) });
+    expect(performance.now() - started).toBeLessThan(1000);
   });
   it("connects Google Workspace from the mailbox's current history, with the deployment's service account", async () => {
     // Neither the organization nor the deployment has a service account.
@@ -959,26 +970,26 @@ describe("other settings", () => {
     await updateIntakeAutomation(memory.db, scope(owner), { rules: [] });
     expect(memory.rows("intake_assignment_rules")).toEqual([]);
   });
-  it("saves each rule's preprocessing, if the admin saving can open its workflow or playbook", async () => {
+  it("saves each rule's preprocessing, if the admin saving can open its skill or playbook", async () => {
     mocks.getPlaybook.mockImplementation(async (userId: string, id: string) => {
       if (id === "pb-1" && userId === owner) return { name: "NDA playbook" };
       throw new mocks.PlaybookRequestError("Playbook not found.");
     });
-    mocks.getWorkflowDetail.mockImplementation(
-      async (_db: unknown, { workflowId }: { workflowId: string }) =>
-        workflowId === "wf-1"
+    mocks.getSkillDetail.mockImplementation(
+      async (_db: unknown, { skillId }: { skillId: string }) =>
+        skillId === "wf-1"
           ? { ok: true, body: { metadata: { title: "Answer questions", type: "assistant" }, skill_md: "Answer." } }
-          : workflowId === "wf-table"
+          : skillId === "wf-table"
             ? { ok: true, body: { metadata: { title: "Extract", type: "tabular" } } }
             : { ok: false },
     );
-    const withRef = (kind: "workflow" | "playbook", id: string) =>
+    const withRef = (kind: "skill" | "playbook", id: string) =>
       rule("NDAs", member, { preprocess: true, preprocess_with: { kind, id } });
     for (const [bad, message] of [
       [withRef("playbook", "pb-hidden"), /playbook you can open/],
-      [withRef("workflow", "wf-missing"), /assistant workflow you can open/],
-      // A tabular workflow has no instructions to follow.
-      [withRef("workflow", "wf-table"), /assistant workflow you can open/],
+      [withRef("skill", "wf-missing"), /assistant skill you can open/],
+      // A tabular skill has no instructions to follow.
+      [withRef("skill", "wf-table"), /assistant skill you can open/],
     ] as const)
       expect(
         await updateIntakeAutomation(memory.db, scope(owner), { rules: [bad] }),
@@ -990,7 +1001,7 @@ describe("other settings", () => {
         withRef("playbook", "pb-1"),
         rule("Employment", admin, {
           preprocess: true,
-          preprocess_with: { kind: "workflow", id: "wf-1", name: "ignored" },
+          preprocess_with: { kind: "skill", id: "wf-1", name: "ignored" },
         }),
         // Preprocessing on with nothing to follow answers in general terms.
         rule("Anything else", admin, { preprocess: true }),
@@ -1003,7 +1014,7 @@ describe("other settings", () => {
       }),
       rule("Employment", admin, {
         preprocess: true,
-        preprocess_with: { kind: "workflow", id: "wf-1", name: "Answer questions" },
+        preprocess_with: { kind: "skill", id: "wf-1", name: "Answer questions" },
       }),
       rule("Anything else", admin, { preprocess: true }),
     ]);

@@ -36,10 +36,7 @@ import {
   reportError,
   setOperation,
 } from "../../lib/observability/sentry";
-import {
-  createPollFailureGate,
-  type PollFailureGate,
-} from "../../lib/observability/pollFailureGate";
+import { createPollFailureGate } from "../../lib/observability/pollFailureGate";
 import { asReportableError, withResponseStatus } from "../../lib/httpError";
 import { shouldConvertToPdf } from "../../lib/documentTypes";
 import { countPagesWithoutText } from "../../lib/pdfText";
@@ -59,6 +56,8 @@ import { reportableServiceError } from "../../lib/serviceResult";
 import { ExtractionBusyError, ExtractionLimitError, withBackgroundExtraction } from "../../lib/extraction/isolated";
 import { isAllocationFailure } from "../../lib/extraction/limits";
 import { MAX_UPLOAD_SIZE_BYTES, UPLOAD_VERIFICATION_LEASE_SECONDS } from "./uploads.manifest";
+import { startClaimLoop } from "./uploads.claimLoop";
+import { notifyUploadJobDueAt, onUploadJobQueued } from "./uploads.wake";
 
 type UploadSessionRow = {
   id: string;
@@ -68,8 +67,8 @@ type UploadSessionRow = {
     | "document_create"
     | "document_version_create"
     | "document_version_replace"
-    | "workflow_reference_create"
-    | "workflow_reference_replace";
+    | "skill_reference_create"
+    | "skill_reference_replace";
   destination: Record<string, unknown>;
   status: string;
 };
@@ -110,7 +109,11 @@ export const UPLOAD_JOB_LEASE_SECONDS = 30 * 60;
 // the job's attempts.
 const PARSER_SLOT_WAIT_MS = 60_000;
 const PARSER_BUSY_RETRY_MS = 30_000;
+// An empty queue is polled at 1 s. A worker that hears the queue signal
+// (uploads.wake.ts) is told about every job its own process queues or
+// requeues, so its idle poll is only a backstop and doubles to this ceiling.
 const UPLOAD_WORKER_POLL_MS = 1_000;
+const UPLOAD_WORKER_MAX_IDLE_POLL_MS = 15_000;
 /** Ceiling for the idle poll interval while every iteration keeps failing. */
 const UPLOAD_WORKER_MAX_BACKOFF_MS = 30_000;
 const UPLOAD_WORKER_HEARTBEAT_MS = 60_000;
@@ -435,7 +438,7 @@ async function processCreatedDocument(
     | "standalone"
     | "project"
     | "library"
-    | "workflow"
+    | "skill"
     | "intake";
   const projectId =
     scope === "project" ? (destination.project_id as string) : null;
@@ -452,15 +455,15 @@ async function processCreatedDocument(
         null)
       : null;
   const libraryKind =
-    scope === "workflow"
-      ? "workflow_asset"
+    scope === "skill"
+      ? "skill_asset"
       : scope === "intake"
         ? "intake_attachment"
         : scope === "library"
         ? (destination.library_kind as "file" | "template")
         : "file";
-  const workflowId =
-    scope === "workflow" ? (destination.workflow_id as string) : null;
+  const skillId =
+    scope === "skill" ? (destination.skill_id as string) : null;
   const documentId = file.resource_id;
   const versionId = file.id;
 
@@ -471,16 +474,16 @@ async function processCreatedDocument(
   const resolvedOrg = await resolveContentOrgId(db, { projectId });
   if (!resolvedOrg.ok) throw new Error(resolvedOrg.detail);
   let orgId = resolvedOrg.orgId;
-  if (!orgId && workflowId) {
-    // A workflow asset belongs to its workflow's tenant: an org workflow's
-    // assets must survive their uploader's account the way the workflow does.
-    const { data: workflowRow, error: workflowError } = await db
-      .from("workflows")
+  if (!orgId && skillId) {
+    // A skill asset belongs to its skill's tenant: an org skill's
+    // assets must survive their uploader's account the way the skill does.
+    const { data: skillRow, error: skillError } = await db
+      .from("skills")
       .select("org_id")
-      .eq("id", workflowId)
+      .eq("id", skillId)
       .maybeSingle();
-    if (workflowError) throw new Error(workflowError.message);
-    orgId = (workflowRow as { org_id?: string | null } | null)?.org_id ?? null;
+    if (skillError) throw new Error(skillError.message);
+    orgId = (skillRow as { org_id?: string | null } | null)?.org_id ?? null;
   }
   if (!orgId && scope === "intake") {
     // An intake attachment belongs to its request's organization, which the
@@ -532,7 +535,7 @@ async function processCreatedDocument(
       folder_id: folderId,
       library_kind: libraryKind,
       library_folder_id: libraryFolderId,
-      workflow_id: workflowId,
+      skill_id: skillId,
     },
     { onConflict: "id" },
   );
@@ -851,23 +854,23 @@ export async function processUploadFile(
           file,
           artifact,
         );
-      case "workflow_reference_create":
+      case "skill_reference_create":
         // Complete upload sessions created by the previous release using the
-        // standard workflow-asset document path.
+        // standard skill-asset document path.
         return await processCreatedDocument(
           db,
           {
             ...session,
             purpose: "document_create",
             destination: {
-              scope: "workflow",
-              workflow_id: session.destination.workflow_id,
+              scope: "skill",
+              skill_id: session.destination.skill_id,
             },
           },
           file,
           artifact,
         );
-      case "workflow_reference_replace":
+      case "skill_reference_replace":
         // A former replacement is retained as a new version so history is not
         // destroyed during a rolling deployment.
         return await processNewDocumentVersion(
@@ -998,6 +1001,7 @@ async function deferUploadJob(
     .select("id")
     .maybeSingle();
   if (deferError || !deferred) throw deferError ?? leaseLost();
+  notifyUploadJobDueAt(now.getTime() + PARSER_BUSY_RETRY_MS);
   const { error: fileError } = await db
     .from("upload_session_files")
     .update({ status: "uploaded", error_code: null, updated_at: now.toISOString() })
@@ -1192,9 +1196,8 @@ export async function processUploadJob(
     !terminalProcessingFailure &&
     typedJob.attempts < UPLOAD_JOB_MAX_ATTEMPTS
   ) {
-    const retryAt = new Date(
-      Date.now() + typedJob.attempts * 5_000,
-    ).toISOString();
+    const retryAtMs = Date.now() + typedJob.attempts * 5_000;
+    const retryAt = new Date(retryAtMs).toISOString();
     const { data: retried, error: retryError } = await db
       .from("upload_processing_jobs")
       .update({
@@ -1212,6 +1215,7 @@ export async function processUploadJob(
     if (retryError || !retried) {
       throw retryError ?? leaseLost();
     }
+    notifyUploadJobDueAt(retryAtMs);
     const { error: fileRetryError } = await db
       .from("upload_session_files")
       .update({
@@ -1400,28 +1404,46 @@ async function claimNextUploadJob(
   return typeof data === "string" && data ? data : null;
 }
 
-function startUploadProcessingWorker(options: {
+export function startUploadProcessingWorkers(options: {
+  concurrency: number;
   maxRunningPerUser: number;
-  runCleanup: boolean;
-  failures: PollFailureGate;
+  /**
+   * False in a standalone worker process: the API that queues jobs is in
+   * another process, its signal never arrives, and polling is how jobs are
+   * found. The idle poll then stays at one second.
+   */
+  hearsQueueSignal?: boolean;
 }) {
+  const concurrency = Math.max(1, Math.floor(options.concurrency));
+  const maxRunningPerUser = Math.max(
+    1,
+    Math.min(concurrency, Math.floor(options.maxRunningPerUser)),
+  );
   const workerId = `${hostname()}:${process.pid}:${randomUUID()}`;
-  let stopped = false;
-  let timer: NodeJS.Timeout | null = null;
+  // One report per failure class per PROCESS, quiet repeats, backed-off
+  // polling: a broken RPC fails every claim, and reporting each one filed an
+  // event per tick for hours (MIKE-BACKEND-K: 2,451 events from one worker
+  // thread).
+  const failures = createPollFailureGate({
+    label: "[upload-worker] iteration",
+    baseDelayMs: UPLOAD_WORKER_POLL_MS,
+    maxDelayMs: UPLOAD_WORKER_MAX_BACKOFF_MS,
+  });
   let lastCleanupAt = 0;
-  const failures = options.failures;
 
-  const schedule = (delay: number) => {
-    if (stopped) return;
-    timer = setTimeout(() => void tick(), delay);
-    timer.unref();
-  };
-
-  const tick = async () => {
-    if (stopped) return;
-    try {
+  // One claim loop for all `concurrency` job slots; see uploads.claimLoop.ts
+  // for why the slots do not each poll.
+  const loop = startClaimLoop({
+    concurrency,
+    idleDelayMs: UPLOAD_WORKER_POLL_MS,
+    maxIdleDelayMs:
+      options.hearsQueueSignal === false
+        ? UPLOAD_WORKER_POLL_MS
+        : UPLOAD_WORKER_MAX_IDLE_POLL_MS,
+    failures,
+    claim: async () => {
       const db = createServerSupabase();
-      if (options.runCleanup && Date.now() - lastCleanupAt >= 60_000) {
+      if (Date.now() - lastCleanupAt >= 60_000) {
         // Own scope: the stages cleanup marks must not land on a later job.
         await Promise.all([
           runIsolated(() => cleanupUploadSessions(db)),
@@ -1429,75 +1451,31 @@ function startUploadProcessingWorker(options: {
         ]);
         lastCleanupAt = Date.now();
       }
-      const jobId = await claimNextUploadJob(
-        db,
-        workerId,
-        options.maxRunningPerUser,
-      );
-      if (!jobId) {
-        failures.success();
-        schedule(UPLOAD_WORKER_POLL_MS);
-        return;
-      }
-      // Each job in its own Sentry isolation scope: several of these loops
-      // share the process, and the operation/stages one job records must not
-      // land on another's failure.
-      await runIsolated(() => processUploadJob(db, jobId, workerId));
-      failures.success();
-      schedule(0);
-    } catch (thrown) {
+      return claimNextUploadJob(db, workerId, maxRunningPerUser);
+    },
+    // Each job in its own Sentry isolation scope: several run in this
+    // process at once, and the operation/stages one job records must not
+    // land on another's failure.
+    run: (jobId) =>
+      runIsolated(() => processUploadJob(createServerSupabase(), jobId, workerId)),
+    onFailure: (thrown, verdict) => {
       // Nothing above this loop: an error here means claiming or the job
       // wrapper itself broke, and without a report the worker just polls on.
+      if (!verdict.report) return;
       const error = asReportableError(thrown);
-      const verdict = failures.failure(error);
-      if (verdict.report) {
-        reportError(error, {
-          tags: { component: "upload-worker", stage: "iteration" },
-          extra: { worker_id: workerId },
-        });
-        // The Error object itself, not its message: the console bridge
-        // recognises an already-reported object and files no duplicate.
-        console.error("[upload-worker] iteration failed", { workerId, error });
-      }
-      schedule(verdict.delayMs);
-    }
-  };
-
-  schedule(0);
-  return () => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
-  };
-}
-
-export function startUploadProcessingWorkers(options: {
-  concurrency: number;
-  maxRunningPerUser: number;
-}) {
-  const concurrency = Math.max(1, Math.floor(options.concurrency));
-  const maxRunningPerUser = Math.max(
-    1,
-    Math.min(concurrency, Math.floor(options.maxRunningPerUser)),
-  );
-  // One report per failure class per PROCESS, quiet repeats, backed-off
-  // polling. Every loop hits the same database, so one broken RPC fails all
-  // of them on every tick; a gate per loop would still file `concurrency`
-  // reports, and none at all meant one per tick for hours (MIKE-BACKEND-K:
-  // 2,451 events from one worker thread).
-  const failures = createPollFailureGate({
-    label: "[upload-worker] iteration",
-    baseDelayMs: UPLOAD_WORKER_POLL_MS,
-    maxDelayMs: UPLOAD_WORKER_MAX_BACKOFF_MS,
+      reportError(error, {
+        tags: { component: "upload-worker", stage: "iteration" },
+        extra: { worker_id: workerId },
+      });
+      // The Error object itself, not its message: the console bridge
+      // recognises an already-reported object and files no duplicate.
+      console.error("[upload-worker] iteration failed", { workerId, error });
+    },
   });
-  const stopWorkers = Array.from({ length: concurrency }, (_, index) =>
-    startUploadProcessingWorker({
-      maxRunningPerUser,
-      runCleanup: index === 0,
-      failures,
-    }),
-  );
+  const stopListening = onUploadJobQueued(() => loop.wake());
 
   return () => {
-    for (const stopWorker of stopWorkers) stopWorker();
+    stopListening();
+    loop.stop();
   };
 }

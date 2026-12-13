@@ -11,6 +11,7 @@ import type {
     AssistantEvent,
     Citation,
     EditAnnotation,
+    EditTarget,
     PanelDocument,
 } from "../shared/types";
 import { ConnectorSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
@@ -53,7 +54,7 @@ import {
     DocReplicatedBlock,
     EventBlock,
     ReasoningBlock,
-    WorkflowAppliedBlock,
+    SkillAppliedBlock,
     type CourtListenerBlockItem,
 } from "./message/EventBlocks";
 
@@ -79,17 +80,19 @@ interface Props {
     errorMessage?: string;
     citations?: Citation[];
     activeCitation?: Citation | null;
-    onCitationClick?: (citation: Citation) => void;
+    /** `siblings` are all the citations of the answer, this one included. */
+    onCitationClick?: (citation: Citation, siblings: Citation[]) => void;
     onOpenCitationSource?: (citation: Citation) => void;
     onCaseClick?: (
         citation: Extract<AssistantEvent, { type: "case_citation" }>,
     ) => void;
     minHeight?: string;
-    onWorkflowClick?: (workflowId: string) => void;
+    onSkillClick?: (skillId: string) => void;
     onEditViewClick?: (
         ann: EditAnnotation,
         filename: string,
-        changeNumber?: number,
+        /** All the tracked changes of the answer, in the order of their cards. */
+        siblings: EditTarget[],
     ) => void;
     /**
      * Opens the editor panel for a document without auto-highlighting any
@@ -155,7 +158,7 @@ function AssistantMessageImpl({
     onOpenCitationSource,
     onCaseClick,
     minHeight = "0px",
-    onWorkflowClick,
+    onSkillClick,
     onEditViewClick,
     onOpenDocument,
     onEditResolveStart,
@@ -300,6 +303,17 @@ function AssistantMessageImpl({
             : undefined;
     };
     const eventsWithDelegated = withDelegationEvents(events ?? []);
+    const openCitation =
+        onCitationClick &&
+        ((citation: Citation) => onCitationClick(citation, citations));
+    const editTargets: EditTarget[] = eventsWithDelegated.flatMap((event) =>
+        event.type === "doc_edited"
+            ? event.annotations.map((edit) => ({
+                  edit,
+                  filename: event.filename,
+              }))
+            : [],
+    );
     // The list waits until the answer is finished: citations recorded
     // before the answer arrive first, and the list must not sit under prose
     // that is still being written.
@@ -539,8 +553,8 @@ function AssistantMessageImpl({
                                       versionNumber:
                                           event.version_number ?? null,
                                   })
-                            : !event.isStreaming && ann && onCitationClick
-                              ? () => onCitationClick(ann)
+                            : !event.isStreaming && ann && openCitation
+                              ? () => openCitation(ann)
                               : undefined
                     }
                     showConnector={showConnector}
@@ -684,15 +698,15 @@ function AssistantMessageImpl({
                 />
             );
         }
-        if (event.type === "workflow_applied") {
+        if (event.type === "skill_applied") {
             return (
-                <WorkflowAppliedBlock
+                <SkillAppliedBlock
                     key={globalIdx}
                     title={event.title}
                     showConnector={showConnector}
                     onClick={
-                        onWorkflowClick
-                            ? () => onWorkflowClick(event.workflow_id)
+                        onSkillClick
+                            ? () => onSkillClick(event.skill_id)
                             : undefined
                     }
                 />
@@ -1039,7 +1053,7 @@ function AssistantMessageImpl({
                                             caseCitations={caseCitations}
                                             caseDocuments={caseDocuments}
                                             activeCitation={activeCitation}
-                                            onCitationClick={onCitationClick}
+                                            onCitationClick={openCitation}
                                             onCaseClick={onCaseClick}
                                             divRef={
                                                 isLastContent
@@ -1142,7 +1156,7 @@ function AssistantMessageImpl({
                                                     onEditViewClick?.(
                                                         a,
                                                         e.filename,
-                                                        changeNumber,
+                                                        editTargets,
                                                     )
                                                 }
                                                 onResolveStart={
@@ -1242,6 +1256,7 @@ function AssistantMessageImpl({
                                                     onEditViewClick(
                                                         e.annotations[0],
                                                         e.filename,
+                                                        editTargets,
                                                     )
                                               : undefined
                                     }
@@ -1305,7 +1320,7 @@ function AssistantMessageImpl({
                     <CitationsBlock
                         citations={citations}
                         activeCitation={activeCitation}
-                        onCitationClick={onCitationClick}
+                        onCitationClick={openCitation}
                         onOpenSource={handleOpenCitationSource}
                         canOpenSource={canOpenCitationSource}
                     />
@@ -1349,7 +1364,7 @@ export function AssistantMessage(props: Props) {
         onCitationClick: ((...args) => latest.current.onCitationClick?.(...args)) as NonNullable<Props["onCitationClick"]>,
         onOpenCitationSource: ((...args) => latest.current.onOpenCitationSource?.(...args)) as NonNullable<Props["onOpenCitationSource"]>,
         onCaseClick: ((...args) => latest.current.onCaseClick?.(...args)) as NonNullable<Props["onCaseClick"]>,
-        onWorkflowClick: ((...args) => latest.current.onWorkflowClick?.(...args)) as NonNullable<Props["onWorkflowClick"]>,
+        onSkillClick: ((...args) => latest.current.onSkillClick?.(...args)) as NonNullable<Props["onSkillClick"]>,
         onEditViewClick: ((...args) => latest.current.onEditViewClick?.(...args)) as NonNullable<Props["onEditViewClick"]>,
         onOpenDocument: ((...args) => latest.current.onOpenDocument?.(...args)) as NonNullable<Props["onOpenDocument"]>,
         onEditResolveStart: ((...args) => latest.current.onEditResolveStart?.(...args)) as NonNullable<Props["onEditResolveStart"]>,
@@ -1360,7 +1375,7 @@ export function AssistantMessage(props: Props) {
         onCitationClick={props.onCitationClick ? handlers.onCitationClick : undefined}
         onOpenCitationSource={props.onOpenCitationSource ? handlers.onOpenCitationSource : undefined}
         onCaseClick={props.onCaseClick ? handlers.onCaseClick : undefined}
-        onWorkflowClick={props.onWorkflowClick ? handlers.onWorkflowClick : undefined}
+        onSkillClick={props.onSkillClick ? handlers.onSkillClick : undefined}
         onEditViewClick={props.onEditViewClick ? handlers.onEditViewClick : undefined}
         onOpenDocument={props.onOpenDocument ? handlers.onOpenDocument : undefined}
         onEditResolveStart={props.onEditResolveStart ? handlers.onEditResolveStart : undefined}

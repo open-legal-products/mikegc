@@ -33,7 +33,7 @@ import { PageHeader } from "@/app/components/shared/PageHeader";
 import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
 import {
   PlaybookSkeuoIcon,
-  WorkflowSkeuoIcon,
+  SkillSkeuoIcon,
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { RowActions } from "@/app/components/shared/RowActions";
 import { SelectionActionsMenu } from "@/app/components/shared/SelectionActionsMenu";
@@ -51,7 +51,7 @@ import {
   type TableFilterOption,
 } from "@/app/components/shared/TablePrimitive";
 import { TableToolbar } from "@/app/components/shared/TableToolbar";
-import type { Workflow } from "@/app/components/shared/types";
+import type { Skill } from "@/app/components/shared/types";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { LIQUID_GLASS_HOVER_CLASS } from "@/app/components/ui/liquid-surface";
 import { UserAvatar } from "@/app/components/ui/user-avatar";
@@ -59,7 +59,7 @@ import {
   getIntakeAutomation,
   getIntakeMembers,
   listPlaybooks,
-  listWorkflows,
+  listSkills,
   type Playbook,
 } from "@/app/lib/mikeApi";
 import { describeError } from "@/app/lib/userFacingError";
@@ -127,9 +127,9 @@ const RULE_DRAG_TYPE = "application/x-mike-intake-rule";
 
 type DropTarget = { key: string; position: "before" | "after" };
 
-/** The workflows and playbooks a rule's preprocessing can follow. */
+/** The skills and playbooks a rule's preprocessing can follow. */
 type Choices = {
-  workflows: { id: string; name: string }[];
+  skills: { id: string; name: string }[];
   playbooks: { id: string; name: string }[];
   /** They couldn't be listed; a rule keeps what it has. */
   failed: boolean;
@@ -137,7 +137,7 @@ type Choices = {
   loading: boolean;
 };
 const LISTING_CHOICES: Choices = {
-  workflows: [],
+  skills: [],
   playbooks: [],
   failed: false,
   loading: true,
@@ -151,7 +151,7 @@ type Loaded = {
 type Filters = {
   assignee: string | null;
   preprocess: "yes" | "no" | null;
-  /** A workflow or playbook as "kind:id", or "none". */
+  /** A skill or playbook as "kind:id", or "none". */
   preprocessWith: string | null;
 };
 const NO_FILTERS: Filters = {
@@ -255,7 +255,7 @@ function RulesForbidden() {
 /**
  * The rules that decide, for requests MikeGC records from email and Slack,
  * who each goes to and whether MikeGC preprocesses it: answers the request
- * and marks up its Word documents, following a workflow or playbook if the
+ * and marks up its Word documents, following a skill or playbook if the
  * rule names one. Rules are tried from the top. Laid out as other tables:
  * search and New rule in the header, tabs by AI preprocessing in the toolbar,
  * filters on the columns, and checkboxes whose selection the toolbar's
@@ -314,27 +314,27 @@ export function IntakeRules({ orgId }: { orgId: string }) {
   useEffect(() => {
     let active = true;
     Promise.allSettled([
-      listWorkflows("assistant", orgId),
+      listSkills("assistant", orgId),
       listPlaybooks(orgId),
-    ]).then(([workflows, playbooks]) => {
+    ]).then(([skills, playbooks]) => {
       if (!active) return;
       setChoices({
-        // Catalog workflows aren't the organization's to run.
-        workflows:
-          workflows.status === "fulfilled"
-            ? workflows.value
+        // Catalog skills aren't the organization's to run.
+        skills:
+          skills.status === "fulfilled"
+            ? skills.value
                 .filter(
-                  (w: Workflow) =>
+                  (w: Skill) =>
                     !w.is_system && w.metadata.type === "assistant",
                 )
-                .map((w: Workflow) => ({ id: w.id, name: w.metadata.title }))
+                .map((w: Skill) => ({ id: w.id, name: w.metadata.title }))
             : [],
         playbooks:
           playbooks.status === "fulfilled"
             ? playbooks.value.map((p: Playbook) => ({ id: p.id, name: p.name }))
             : [],
         failed:
-          workflows.status === "rejected" || playbooks.status === "rejected",
+          skills.status === "rejected" || playbooks.status === "rejected",
         loading: false,
       });
     });
@@ -1235,23 +1235,23 @@ function PreprocessField({
 const refKey = (ref: { kind: string; id: string } | null) =>
   ref ? `${ref.kind}:${ref.id}` : "";
 
-/** What a rule's workflow or playbook is called here. */
+/** What a rule's skill or playbook is called here. */
 function preprocessLabel(value: IntakePreprocessRule | null, choices: Choices) {
   if (!value) return null;
   const listed = (
-    value.kind === "workflow" ? choices.workflows : choices.playbooks
+    value.kind === "skill" ? choices.skills : choices.playbooks
   ).find((c) => c.id === value.id);
   return (
     listed?.name ??
     value.name ??
-    (value.kind === "workflow"
-      ? "A workflow you can't open"
+    (value.kind === "skill"
+      ? "A skill you can't open"
       : "A playbook you can't open")
   );
 }
 
 /**
- * The workflow or playbook preprocessing follows, or none, when MikeGC
+ * The skill or playbook preprocessing follows, or none, when MikeGC
  * answers in general terms. Only a rule that preprocesses has one to choose.
  */
 function PreprocessWithField({
@@ -1269,9 +1269,9 @@ function PreprocessWithField({
 }) {
   const label = preprocessLabel(value, choices);
   const Icon =
-    value?.kind === "playbook" ? PlaybookSkeuoIcon : WorkflowSkeuoIcon;
+    value?.kind === "playbook" ? PlaybookSkeuoIcon : SkillSkeuoIcon;
   const options = [
-    ...choices.workflows.map((c) => ({ kind: "workflow" as const, ...c })),
+    ...choices.skills.map((c) => ({ kind: "skill" as const, ...c })),
     ...choices.playbooks.map((c) => ({ kind: "playbook" as const, ...c })),
   ];
   const find = (key: string) =>
@@ -1339,19 +1339,19 @@ function PreprocessWithField({
           </DropdownRadioItem>
           <DropdownSeparator />
           <DropdownLabel className={MENU_HEADING_CLASS}>
-            Workflows
+            Skills
           </DropdownLabel>
-          {choices.workflows.length === 0 && (
+          {choices.skills.length === 0 && (
             <DropdownItem disabled>
-              {choices.loading ? "Loading…" : "No assistant workflows"}
+              {choices.loading ? "Loading…" : "No assistant skills"}
             </DropdownItem>
           )}
-          {choices.workflows.map((c) => (
+          {choices.skills.map((c) => (
             <DropdownRadioItem
               key={c.id}
-              value={refKey({ kind: "workflow", id: c.id })}
+              value={refKey({ kind: "skill", id: c.id })}
             >
-              <WorkflowSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
+              <SkillSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
             </DropdownRadioItem>
           ))}
@@ -1375,7 +1375,7 @@ function PreprocessWithField({
           ))}
           {choices.failed && (
             <DropdownItem disabled>
-              Couldn&rsquo;t load every workflow and playbook.
+              Couldn&rsquo;t load every skill and playbook.
             </DropdownItem>
           )}
         </DropdownRadioGroup>

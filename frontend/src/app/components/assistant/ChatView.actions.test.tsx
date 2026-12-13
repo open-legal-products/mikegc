@@ -90,7 +90,7 @@ vi.mock("./ChatInput", () => ({
         onDocumentClick?: (document: Document) => void;
         ref?: Ref<ChatInputHandle>;
     }) => {
-        useImperativeHandle(ref, () => ({ addDoc, addFiles: vi.fn(), addExcerpt: vi.fn(), startWorkflow: vi.fn(), startWorkflowDocumentSelection: vi.fn(), attachPlaybook, startIntake }));
+        useImperativeHandle(ref, () => ({ addDoc, addFiles: vi.fn(), addExcerpt: vi.fn(), startSkill: vi.fn(), startSkillDocumentSelection: vi.fn(), attachPlaybook, startIntake }));
         return <button onClick={() => onDocumentClick?.(spreadsheet)}>
             Open Budget.xlsx
         </button>;
@@ -192,8 +192,8 @@ vi.mock("./QuickActionsModal", () => ({
     QuickActionsModal: ({ open }: { open: boolean }) =>
         open ? <div>Quick actions modal</div> : null,
 }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("./ChatAccessModal", () => ({
     ChatAccessModal: ({ open }: { open: boolean }) =>
@@ -507,9 +507,11 @@ describe("ChatView header actions", () => {
         const onNewChat = vi.fn();
         renderView(cancel, [], null, undefined, onNewChat);
 
+        // 12px from the top and the right: the middle of the group is then
+        // on the line of the sidebar's toggle.
         expect(
             document.querySelector('[data-slot="chat-header-actions"]'),
-        ).toHaveClass("top-4.5");
+        ).toHaveClass("top-3", "right-3");
         expect(
             document.querySelector('[data-slot="chat-messages-content"]'),
         ).toHaveStyle({ paddingTop: "76px" });

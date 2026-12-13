@@ -21,6 +21,11 @@ COPY packages/contracts /packages/contracts
 # The compose db-init step (schema.sql, migrations/, scripts/migrate.sh are
 # already here) also needs the ledger-adoption script for pre-ledger volumes.
 COPY docker/db-init/adopt-ledger.sh ./docker/db-init/adopt-ledger.sh
+# `npm run build` stamps dist/build-identity.json with the release identity
+# (packages/client/src/releaseName.cjs): the version in /VERSION, the
+# repository root's file at the same relative path as in a checkout.
+COPY VERSION /VERSION
+COPY packages/client/src/releaseName.cjs /packages/client/src/releaseName.cjs
 # Compile, then drop the build and test tooling (TypeScript, Vitest, Stryker):
 # every entrypoint runs compiled dist/ with production dependencies only.
 RUN npm run build && npm prune --omit=dev && npm cache clean --force
@@ -33,10 +38,12 @@ COPY --from=build /app /app
 COPY --from=build /packages/contracts /packages/contracts
 
 # --enable-source-maps: every entrypoint in this image (API, worker,
-# sync:workflows) reports stack frames as src/*.ts lines, not dist/*.js.
+# sync:skills) reports stack frames as src/*.ts lines, not dist/*.js.
 # Release identity: the product version and the commit this image was built
 # from (docs/observability.md); Sentry tags events mike@<version>+<sha12>
-# unless SENTRY_RELEASE is set. A build without them is mike@0.0.0.
+# unless SENTRY_RELEASE is set. Without MIKE_VERSION the version stamped from
+# /VERSION is used; without GIT_SHA the build has no commit (the context has
+# no .git), so the release is mike@<version>.
 ARG MIKE_VERSION=
 ARG GIT_SHA=
 # Reporting defaults a fork's published image can bake in (both stay

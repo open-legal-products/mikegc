@@ -25,8 +25,11 @@ import {
 } from "@/app/components/ui/liquid-surface";
 import {
     PAGE_HEADER_ROW_CLASS,
+    PAGE_HEADER_SHEET_ROW_CLASS,
     PAGE_HEADER_TITLE_CLASS,
 } from "./pageHeaderStyles";
+import { usePageSurface } from "./PageSheet";
+import { useIsDesktop } from "@/app/hooks/useIsDesktop";
 
 export interface PageHeaderBreadcrumb {
     label?: ReactNode;
@@ -105,7 +108,12 @@ export function PageHeader({
     breadcrumbs,
     loading = false,
 }: PageHeaderProps) {
-    const { mobileActionsContainer } = usePageChrome();
+    const { mobileActionsContainer, mobileTitleContainer } = usePageChrome();
+    const isDesktop = useIsDesktop();
+    // On a page sheet the groups drop their own pill. The small-screen copy
+    // goes to the top bar, off the sheet, so it keeps it.
+    const pageSurface = usePageSurface();
+    const onSheet = pageSurface === "sheet";
     const headerContent = breadcrumbs?.length ? (
         <PageHeaderBreadcrumbs items={breadcrumbs} />
     ) : (
@@ -121,15 +129,58 @@ export function PageHeader({
         (actionItems.length > 0 ? [{ actions: actionItems }] : [])
     );
     const hasActions = groupedActionItems.length > 0;
+    // On a page sheet the groups have no pills to tell them apart, so the
+    // buttons beside the title are one row. The top bar, off the sheet,
+    // keeps its groups.
+    const headerActionGroups =
+        onSheet && hasActions
+            ? [{ actions: groupedActionItems.flatMap((group) => group.actions) }]
+            : groupedActionItems;
+
+    // On a small screen the title of a page with a table, open or on a sheet,
+    // joins the top bar, after its buttons on the left, instead of taking a
+    // row of its own. Rendered in one place or the other, never both, so it is
+    // announced once.
+    const titleInTopBar =
+        pageSurface !== null && !isDesktop && !!mobileTitleContainer;
+
+    const mobileActions =
+        hasActions && mobileActionsContainer
+            ? createPortal(
+                  <div className="flex min-w-0 items-center justify-end gap-3 overflow-visible py-2 -my-2">
+                      <PageHeaderActionGroups
+                          groupedActionItems={groupedActionItems}
+                          actionsDisabled={actionsDisabled}
+                      />
+                  </div>,
+                  mobileActionsContainer,
+              )
+            : null;
+
+    if (titleInTopBar) {
+        return (
+            <>
+                {createPortal(
+                    // The title gives way to the buttons beside it: a plain
+                    // heading is one word that would otherwise run under an
+                    // open search field.
+                    <div className="flex min-w-0 flex-1 items-center [&>h1]:min-w-0 [&>h1]:truncate">
+                        {headerContent}
+                    </div>,
+                    mobileTitleContainer,
+                )}
+                {mobileActions}
+            </>
+        );
+    }
 
     return (
         <div
             className={cn(
                 "flex items-center justify-between",
-                // Below md the title lines up with the top bar's sidebar
-                // toggle, which sits 16px in.
-                "mx-4 md:mx-6",
-                PAGE_HEADER_ROW_CLASS,
+                onSheet
+                    ? PAGE_HEADER_SHEET_ROW_CLASS
+                    : PAGE_HEADER_ROW_CLASS,
                 shrink && "shrink-0",
             )}
         >
@@ -137,22 +188,13 @@ export function PageHeader({
             {hasActions && (
                 <div className="ml-4 hidden shrink-0 items-center gap-3 md:flex">
                     <PageHeaderActionGroups
-                        groupedActionItems={groupedActionItems}
+                        groupedActionItems={headerActionGroups}
                         actionsDisabled={actionsDisabled}
+                        surface={onSheet ? "plain" : "subtle"}
                     />
                 </div>
             )}
-            {hasActions &&
-                mobileActionsContainer &&
-                createPortal(
-                    <div className="flex min-w-0 items-center justify-end gap-3 overflow-visible py-2 -my-2">
-                        <PageHeaderActionGroups
-                            groupedActionItems={groupedActionItems}
-                            actionsDisabled={actionsDisabled}
-                        />
-                    </div>,
-                    mobileActionsContainer,
-                )}
+            {mobileActions}
         </div>
     );
 }
@@ -160,16 +202,18 @@ export function PageHeader({
 function PageHeaderActionGroups({
     groupedActionItems,
     actionsDisabled,
+    surface = "subtle",
 }: {
     groupedActionItems: {
         actions: PageHeaderAction[];
     }[];
     actionsDisabled: boolean;
+    surface?: "subtle" | "plain";
 }) {
     return (
         <>
             {groupedActionItems.map((group, groupIndex) => (
-                <HeaderButtonsUI key={groupIndex}>
+                <HeaderButtonsUI key={groupIndex} surface={surface}>
                     {group.actions.map((action, index) => (
                         <PageHeaderActionRenderer
                             key={index}

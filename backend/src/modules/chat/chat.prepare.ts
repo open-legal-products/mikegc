@@ -21,7 +21,7 @@ import {
     type WebSearchPlan,
 } from "../../lib/webSearch";
 import { resolveRequestTimeZone } from "../../lib/userTime";
-import { createAssistantHistoryLoader, attachPriorReasoning, buildDocContext, buildMessages, buildOrganizationPrompt, buildUserPersonalisationPrompt, devLog, enrichWithPriorEvents, loadUserMessageSentTimes, buildWorkflowStore, appendAskInputsResponseToAssistantMessage, runApprovedConnectorActions, generateSpotlightNonce, spotlight, type AskInputsResponseRequest, type ChatMessage, type SubagentDefaults } from "./engine/index";
+import { createAssistantHistoryLoader, attachPriorReasoning, buildDocContext, buildMessages, buildOrganizationPrompt, buildUserPersonalisationPrompt, devLog, enrichWithPriorEvents, loadUserMessageSentTimes, buildSkillStore, appendAskInputsResponseToAssistantMessage, runApprovedConnectorActions, generateSpotlightNonce, spotlight, type AskInputsResponseRequest, type ChatMessage, type SubagentDefaults } from "./engine/index";
 import type { ExternalSource } from "../../lib/sourceDocuments";
 import { registerExternalSource } from "./engine/tools/externalSources";
 import type { McpToolEvent } from "@mike/contracts";
@@ -56,7 +56,7 @@ import { log } from "../../lib/log";
 //
 // This performs the DB work that precedes the SSE stream: resolving or creating
 // the chat, persisting the user message, opening the memory conversation turn,
-// building doc context + messages, and assembling the workflow store. It
+// building doc context + messages, and assembling the skill store. It
 // RETURNS the prepared data; the route owns the header flush, runLLMStream
 // loop, and persistence.
 
@@ -86,7 +86,7 @@ export type PreparedChatStream = {
     docIndex: Awaited<ReturnType<typeof buildDocContext>>["docIndex"];
     docStore: Awaited<ReturnType<typeof buildDocContext>>["docStore"];
     apiMessages: ReturnType<typeof buildMessages>;
-    workflowStore: Awaited<ReturnType<typeof buildWorkflowStore>>;
+    skillStore: Awaited<ReturnType<typeof buildSkillStore>>;
     legalResearchUs: boolean;
     webSearch: WebSearchPlan | null;
     apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
@@ -440,6 +440,7 @@ export async function prepareChatStream(
             chatId,
             args.askInputsResponse,
             userId,
+            lastUser?.files,
         );
         if (appendResult === "forbidden") {
             return {
@@ -489,7 +490,7 @@ export async function prepareChatStream(
                 role: "user",
                 content: lastUser.content,
                 files: lastUser.files ?? null,
-                workflow: lastUser.workflow ?? null,
+                skill: lastUser.skill ?? null,
                 playbook: lastUser.playbook ?? null,
                 intake: lastUser.intake ?? null,
                 author_user_id: userId,
@@ -512,7 +513,7 @@ export async function prepareChatStream(
         });
     }
 
-    // From here on a throw (document context, workflow store) would strand
+    // From here on a throw (document context, skill store) would strand
     // the conversation turn opened above: the route's finally block only runs
     // once this function has returned it. Release on the way out instead.
     try {
@@ -550,7 +551,7 @@ export async function prepareChatStream(
             filename: info.filename,
         }));
         // Generate the nonce before enriching prior events so document filenames
-        // and workflow titles replayed from earlier turns are fenced as well.
+        // and skill titles replayed from earlier turns are fenced as well.
         const nonce = generateSpotlightNonce(chatId);
         const historyMessages = replaysReasoning(selectedModel)
             ? await attachPriorReasoning(messages, chatId, db, "chat_messages", history)
@@ -613,7 +614,7 @@ ${spotlight(intakeBrief.brief, nonce)}`
             recordForUser,
         );
 
-        const workflowStore = await buildWorkflowStore(userId, userEmail, db, contentOrgId);
+        const skillStore = await buildSkillStore(userId, userEmail, db, contentOrgId);
 
         return {
             ok: true,
@@ -632,7 +633,7 @@ ${spotlight(intakeBrief.brief, nonce)}`
                 docIndex,
                 docStore,
                 apiMessages,
-                workflowStore,
+                skillStore,
                 legalResearchUs,
                 webSearch: webSearchPlanFor(
                     modelSettings.web_search,

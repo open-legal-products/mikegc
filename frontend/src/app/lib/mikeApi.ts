@@ -44,6 +44,8 @@ export type {
  * Authentication is carried only by the backend-managed HttpOnly cookie.
  */
 
+import type { ApiKeyUsage as ApiKeyUsageWire } from "@mike/contracts";
+import { toApiKeyUsage, type ApiKeyUsage } from "@/app/lib/apiKeyUsage";
 import { isPanelDocument } from "@/app/components/shared/types";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
@@ -96,13 +98,13 @@ import type {
     Message,
     MessageFile,
     PanelDocument,
-    OpenSourceWorkflowContributorMode,
-    OpenSourceWorkflowResponse,
+    OpenSourceSkillContributorMode,
+    OpenSourceSkillResponse,
     Project,
     QuickAction,
-    Workflow,
-    WorkflowAddon,
-    WorkflowContributor,
+    Skill,
+    SkillAddon,
+    SkillContributor,
     TabularReview,
     TabularReviewDetailOut,
 } from "@/app/components/shared/types";
@@ -129,7 +131,7 @@ interface ServerMessage {
     role: "user" | "assistant";
     content: string | AssistantEvent[] | null;
     files?: MessageFile[] | null;
-    workflow?: { id: string; title: string } | null;
+    skill?: { id: string; title: string } | null;
     playbook?: { id: string; title: string } | null;
     intake?: { id: string; title: string } | null;
     citations?: Citation[] | null;
@@ -967,6 +969,28 @@ export async function getAuditActors(
     return apiRequest("audit.read", `/audit/actors?${qs.toString()}`, { signal });
 }
 
+/**
+ * Model usage on API keys over a range of days: an organization's (everyone's
+ * for its owners and admins, the caller's own for a member), or the caller's
+ * own in Personal. No range is the current calendar month.
+ */
+export async function getApiKeyUsage(
+    params: { orgId?: string | null; from?: string; to?: string },
+    signal?: AbortSignal,
+): Promise<ApiKeyUsage> {
+    const qs = new URLSearchParams();
+    if (params.orgId) qs.set("org_id", params.orgId);
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    const query = qs.toString();
+    const wire = await apiRequest<ApiKeyUsageWire>(
+        "usage.read",
+        query ? `/usage?${query}` : "/usage",
+        { signal },
+    );
+    return toApiKeyUsage(wire);
+}
+
 export async function getUserProfile(): Promise<UserProfile> {
     return apiRequest<UserProfile>("settings.profile", "/user/profile");
 }
@@ -1099,27 +1123,49 @@ export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
 
 export type WebSearchBackend = (typeof WEB_SEARCH_BACKENDS)[number];
 
-export type ProviderFamilyChoice = "provider" | WebSearchBackend | "off";
+/** A search service that needs no key; only the desktop app offers one. */
+export type KeylessWebSearchBackend = "duckduckgo";
 
-export type OtherFamilyChoice = WebSearchBackend | "off";
+export type ProviderFamilyChoice =
+    | "provider"
+    | WebSearchBackend
+    | KeylessWebSearchBackend
+    | "off";
+
+export type OtherFamilyChoice = WebSearchBackend | KeylessWebSearchBackend | "off";
 
 export type WebSearchSettings = {
     enabled: boolean;
     claude: ProviderFamilyChoice;
     openai: ProviderFamilyChoice;
+    /** OpenRouter models' own choice; only the desktop backend has one. */
+    openrouter?: ProviderFamilyChoice;
     other: OtherFamilyChoice;
+};
+
+/** The choices a backend offers each family, when they differ from the web's. */
+export type WebSearchChoices = {
+    claude: ProviderFamilyChoice[];
+    openai: ProviderFamilyChoice[];
+    openrouter?: ProviderFamilyChoice[];
+    other: OtherFamilyChoice[];
+};
+
+/** The desktop backend adds `choices`; a web deployment sends the settings alone. */
+export type WebSearchSettingsResponse = WebSearchSettings & {
+    choices?: WebSearchChoices;
 };
 
 export async function getWebSearchSettings(
     signal?: AbortSignal,
-): Promise<WebSearchSettings> {
-    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", { signal });
+): Promise<WebSearchSettingsResponse> {
+    return apiRequest<WebSearchSettingsResponse>("settings.profile", "/user/web-search", { signal });
 }
 
 export async function updateWebSearchSettings(
     update: Partial<WebSearchSettings>,
-): Promise<WebSearchSettings> {
-    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", {
+): Promise<WebSearchSettingsResponse> {
+    return apiRequest<WebSearchSettingsResponse>("settings.profile", "/user/web-search", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(update),
@@ -1200,6 +1246,12 @@ export type ApiKeyStatus = Record<ApiKeyProvider, boolean> & {
     sources?: Partial<Record<ApiKeyProvider, ApiKeySource>>;
     enabled?: Partial<Record<ApiKeyProvider, boolean>>;
     settings?: ApiKeySettings;
+    /**
+     * The providers this backend offers, when they differ from the web's:
+     * the desktop backend sends them; a web deployment does not, and offers
+     * every one.
+     */
+    providers?: ApiKeyProvider[];
 };
 
 export interface OllamaModelOption {
@@ -2094,7 +2146,7 @@ export interface OrgPreferences {
     subagent_reasoning: NonNullable<Message["reasoning"]> | null;
     quick_actions_visible: boolean;
     response_details_visible: boolean;
-    web_search: WebSearchSettings;
+    web_search: WebSearchSettingsResponse;
 }
 
 /** A change to an organization's preferences; `web_search` merges. */
@@ -3081,7 +3133,7 @@ export async function getChat(chatId: string): Promise<ChatDetailOut> {
                 role: "user",
                 content: typeof m.content === "string" ? m.content : "",
                 files: m.files ?? undefined,
-                workflow: m.workflow ?? undefined,
+                skill: m.skill ?? undefined,
                 playbook: m.playbook ?? undefined,
                 intake: m.intake ?? undefined,
             };
@@ -3287,7 +3339,7 @@ export async function streamChat(payload: {
         role: string;
         content: string;
         files?: MessageFile[];
-        workflow?: { id: string; title: string };
+        skill?: { id: string; title: string };
         /** An intake request's pill: it links the chat to the request. */
         intake?: { id: string; title: string };
     }[];
@@ -3319,7 +3371,7 @@ type StreamChatMessage = {
     role: string;
     content: string;
     files?: MessageFile[];
-    workflow?: { id: string; title: string };
+    skill?: { id: string; title: string };
 };
 
 export async function streamProjectChat(payload: {
@@ -3431,7 +3483,7 @@ export async function createTabularReview(payload: {
     title?: string;
     document_ids: string[];
     columns_config: { index: number; name: string; prompt: string }[];
-    workflow_id?: string;
+    skill_id?: string;
     project_id?: string;
     /**
      * The organization whose workspace a standalone review is started in.
@@ -3876,22 +3928,22 @@ export async function clearTabularCells(
 }
 
 // ---------------------------------------------------------------------------
-// Workflows
+// Skills
 // ---------------------------------------------------------------------------
 
-type WorkflowType = Workflow["metadata"]["type"];
+type SkillType = Skill["metadata"]["type"];
 
-export async function listWorkflows(type?: WorkflowType, workspace?: string): Promise<Workflow[]> {
+export async function listSkills(type?: SkillType, workspace?: string): Promise<Skill[]> {
     const params = new URLSearchParams();
     if (type) params.set("type", type);
     if (workspace) params.set("workspace", workspace);
     const query = params.toString();
-    return apiRequest<Workflow[]>("workflows.run", `/workflows${query ? `?${query}` : ""}`);
+    return apiRequest<Skill[]>("skills.run", `/skills${query ? `?${query}` : ""}`);
 }
 
-// The table uses reduced, paginated records. Pickers use listWorkflows(), whose
+// The table uses reduced, paginated records. Pickers use listSkills(), whose
 // workspace-only filter keeps instructions and tabular columns in the response.
-export async function listWorkflowsPage(pagination?: {
+export async function listSkillsPage(pagination?: {
     limit?: number;
     offset?: number;
     search?: string;
@@ -3905,13 +3957,13 @@ export async function listWorkflowsPage(pagination?: {
         | "collaborative"
         | "public"
         | "nonpublic";
-    type?: WorkflowType;
+    type?: SkillType;
     practice?: string;
     language?: string;
     jurisdiction?: string;
     workspace?: string;
     signal?: AbortSignal;
-}): Promise<Workflow[]> {
+}): Promise<Skill[]> {
     const params = new URLSearchParams();
     if (pagination?.type) params.set("type", pagination.type);
     if (pagination?.limit) params.set("limit", String(pagination.limit));
@@ -3929,12 +3981,12 @@ export async function listWorkflowsPage(pagination?: {
     if (pagination?.workspace) params.set("workspace", pagination.workspace);
 
     const qs = params.toString() ? `?${params.toString()}` : "";
-    return apiRequest<Workflow[]>("workflows.run", `/workflows${qs}`, {
+    return apiRequest<Skill[]>("skills.run", `/skills${qs}`, {
         signal: pagination?.signal,
     });
 }
 
-export async function listWorkflowIds(options?: {
+export async function listSkillIds(options?: {
     search?: string;
     scope?:
         | "all"
@@ -3944,7 +3996,7 @@ export async function listWorkflowIds(options?: {
         | "collaborative"
         | "public"
         | "nonpublic";
-    type?: WorkflowType;
+    type?: SkillType;
     practice?: string;
     language?: string;
     jurisdiction?: string;
@@ -3963,54 +4015,54 @@ export async function listWorkflowIds(options?: {
 
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiRequest<{ id: string; user_id: string }[]>(
-        "workflows.run", `/workflows/ids${qs}`,
+        "skills.run", `/skills/ids${qs}`,
         {
             signal: options?.signal,
         },
     );
 }
 
-// Always-unpaginated: the static, code-generated system-workflow list (37
-// entries, zero user-data growth). Fetched once by usePaginatedWorkflows and
+// Always-unpaginated: the static, code-generated system-skill list (37
+// entries, zero user-data growth). Fetched once by usePaginatedSkills and
 // kept fully in memory rather than folded into the paginated RPC above.
-export async function listSystemWorkflows(
-    type?: WorkflowType,
-): Promise<Workflow[]> {
+export async function listSystemSkills(
+    type?: SkillType,
+): Promise<Skill[]> {
     const qs = type ? `?type=${type}` : "";
-    return apiRequest<Workflow[]>("workflows.run", `/workflows/system${qs}`);
+    return apiRequest<Skill[]>("skills.run", `/skills/system${qs}`);
 }
 
-export interface WorkflowFilterOptions {
+export interface SkillFilterOptions {
     practices: string[];
     languages: string[];
     jurisdictions: string[];
 }
 
-export async function getWorkflowFilterOptions(options?: {
-    type?: WorkflowType;
+export async function getSkillFilterOptions(options?: {
+    type?: SkillType;
     scope?: "all" | "owned" | "shared";
     workspace?: string;
     signal?: AbortSignal;
-}): Promise<WorkflowFilterOptions> {
+}): Promise<SkillFilterOptions> {
     const params = new URLSearchParams();
     if (options?.type) params.set("type", options.type);
     if (options?.scope && options.scope !== "all")
         params.set("scope", options.scope);
     if (options?.workspace) params.set("workspace", options.workspace);
     const query = params.toString();
-    return apiRequest<WorkflowFilterOptions>(
-        "workflows.run", `/workflows/filter-options${query ? `?${query}` : ""}`,
+    return apiRequest<SkillFilterOptions>(
+        "skills.run", `/skills/filter-options${query ? `?${query}` : ""}`,
         {
             signal: options?.signal,
         },
     );
 }
 
-export async function getWorkflow(workflowId: string): Promise<Workflow> {
-    return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`);
+export async function getSkill(skillId: string): Promise<Skill> {
+    return apiRequest<Skill>("skills.run", `/skills/${skillId}`);
 }
 
-export async function createWorkflow(payload: {
+export async function createSkill(payload: {
     metadata: {
         title: string;
         type: "assistant" | "tabular";
@@ -4022,16 +4074,16 @@ export async function createWorkflow(payload: {
     columns_config?: { index: number; name: string; prompt: string }[];
     org_id?: string;
     visibility?: ContentVisibility;
-}): Promise<Workflow> {
-    return apiRequest<Workflow>("workflows.run", "/workflows", {
+}): Promise<Skill> {
+    return apiRequest<Skill>("skills.run", "/skills", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
 }
 
-export async function updateWorkflow(
-    workflowId: string,
+export async function updateSkill(
+    skillId: string,
     payload: {
         metadata?: {
             title?: string;
@@ -4043,27 +4095,27 @@ export async function updateWorkflow(
         columns_config?: { index: number; name: string; prompt: string }[];
         visibility?: ContentVisibility;
     },
-): Promise<Workflow> {
-    return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`, {
+): Promise<Skill> {
+    return apiRequest<Skill>("skills.run", `/skills/${skillId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
 }
 
-export async function deleteWorkflow(workflowId: string): Promise<void> {
-    await apiRequest("workflows.run", `/workflows/${workflowId}`, { method: "DELETE" });
+export async function deleteSkill(skillId: string): Promise<void> {
+    await apiRequest("skills.run", `/skills/${skillId}`, { method: "DELETE" });
 }
 
-export async function openSourceWorkflow(
-    workflowId: string,
+export async function openSourceSkill(
+    skillId: string,
     payload: {
-        contributor_mode: OpenSourceWorkflowContributorMode;
-        contributor?: WorkflowContributor | null;
+        contributor_mode: OpenSourceSkillContributorMode;
+        contributor?: SkillContributor | null;
     },
-): Promise<OpenSourceWorkflowResponse> {
-    return apiRequest<OpenSourceWorkflowResponse>(
-        "workflows.run", `/workflows/${workflowId}/open-source`,
+): Promise<OpenSourceSkillResponse> {
+    return apiRequest<OpenSourceSkillResponse>(
+        "skills.run", `/skills/${skillId}/open-source`,
         {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -4072,18 +4124,18 @@ export async function openSourceWorkflow(
     );
 }
 
-export async function shareWorkflow(
-    workflowId: string,
+export async function shareSkill(
+    skillId: string,
     payload: { emails: string[]; role: AccessAssignmentRole },
 ): Promise<void> {
-    await apiRequest<void>("workflows.run", `/workflows/${workflowId}/share`, {
+    await apiRequest<void>("skills.run", `/skills/${skillId}/share`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
 }
 
-export async function listWorkflowShares(workflowId: string): Promise<
+export async function listSkillShares(skillId: string): Promise<
     {
         id: string;
         user_id?: string;
@@ -4093,20 +4145,20 @@ export async function listWorkflowShares(workflowId: string): Promise<
         created_at?: string;
     }[]
 > {
-    return apiRequest("workflows.run", `/workflows/${workflowId}/shares`);
+    return apiRequest("skills.run", `/skills/${skillId}/shares`);
 }
 
-export async function getWorkflowPeople(
-    workflowId: string,
+export async function getSkillPeople(
+    skillId: string,
 ): Promise<ProjectPeople> {
-    return apiRequest<ProjectPeople>("workflows.run", `/workflows/${workflowId}/people`);
+    return apiRequest<ProjectPeople>("skills.run", `/skills/${skillId}/people`);
 }
 
-export async function deleteWorkflowShare(
-    workflowId: string,
+export async function deleteSkillShare(
+    skillId: string,
     shareId: string,
 ): Promise<void> {
-    await apiRequest("workflows.run", `/workflows/${workflowId}/shares/${shareId}`, {
+    await apiRequest("skills.run", `/skills/${skillId}/shares/${shareId}`, {
         method: "DELETE",
     });
 }
@@ -4121,7 +4173,7 @@ export async function listQuickActions(
 }
 
 export async function createQuickAction(payload: {
-    workflow_id: string;
+    skill_id: string;
     name: string;
     prompt: string;
     document_upload: boolean;
@@ -4141,7 +4193,7 @@ export async function updateQuickAction(
     payload: Partial<
         Pick<
             QuickAction,
-            | "workflow_id"
+            | "skill_id"
             | "name"
             | "prompt"
             | "document_upload"
@@ -4158,34 +4210,34 @@ export async function updateQuickAction(
     });
 }
 
-export async function listWorkflowAddons(): Promise<WorkflowAddon[]> {
-    return apiRequest<WorkflowAddon[]>("workflows.import_addon", "/workflow-addons");
+export async function listSkillAddons(): Promise<SkillAddon[]> {
+    return apiRequest<SkillAddon[]>("skills.import_addon", "/skill-addons");
 }
 
-export async function getWorkflowAddon(
+export async function getSkillAddon(
     addonId: string,
-): Promise<WorkflowAddon> {
-    return apiRequest<WorkflowAddon>("workflows.import_addon", `/workflow-addons/${addonId}`);
+): Promise<SkillAddon> {
+    return apiRequest<SkillAddon>("skills.import_addon", `/skill-addons/${addonId}`);
 }
 
-export async function importWorkflowAddon(addonId: string): Promise<Workflow> {
-    return apiRequest<Workflow>("workflows.import_addon", `/workflow-addons/${addonId}/import`, {
+export async function importSkillAddon(addonId: string): Promise<Skill> {
+    return apiRequest<Skill>("skills.import_addon", `/skill-addons/${addonId}/import`, {
         method: "POST",
     });
 }
 
-export async function listWorkflowAssets(
-    workflowId: string,
+export async function listSkillAssets(
+    skillId: string,
 ): Promise<Document[]> {
-    return apiRequest<Document[]>("workflows.run", `/workflows/${workflowId}/assets`);
+    return apiRequest<Document[]>("skills.run", `/skills/${skillId}/assets`);
 }
 
-export async function copyDocumentsToWorkflowAssets(
-    workflowId: string,
+export async function copyDocumentsToSkillAssets(
+    skillId: string,
     documentIds: string[],
 ): Promise<Document[]> {
     return apiRequest<Document[]>(
-        "workflows.run", `/workflows/${workflowId}/assets/from-documents`,
+        "skills.run", `/skills/${skillId}/assets/from-documents`,
         {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -4194,32 +4246,32 @@ export async function copyDocumentsToWorkflowAssets(
     );
 }
 
-export async function uploadWorkflowAssets(
-    workflowId: string,
+export async function uploadSkillAssets(
+    skillId: string,
     files: UploadSessionInput[],
     options?: UploadRequestOptions<Document>,
 ): Promise<UploadOutcome<Document>[]> {
     return uploadFilesWithSession<Document>({
         purpose: "document_create",
-        destination: { scope: "workflow", workflow_id: workflowId },
+        destination: { scope: "skill", skill_id: skillId },
         files,
         onProgress: options?.onProgress,
         signal: options?.signal,
     });
 }
 
-export function workflowAddonAssetDisplayUrl(
+export function skillAddonAssetDisplayUrl(
     addonId: string,
     assetId: string,
 ): string {
-    return `${API_BASE}/workflow-addons/${encodeURIComponent(addonId)}/assets/${encodeURIComponent(assetId)}/display`;
+    return `${API_BASE}/skill-addons/${encodeURIComponent(addonId)}/assets/${encodeURIComponent(assetId)}/display`;
 }
 
-export async function deleteWorkflowAsset(
-    workflowId: string,
+export async function deleteSkillAsset(
+    skillId: string,
     assetId: string,
 ): Promise<void> {
-    await apiRequest("workflows.run", `/workflows/${workflowId}/assets/${assetId}`, {
+    await apiRequest("skills.run", `/skills/${skillId}/assets/${assetId}`, {
         method: "DELETE",
     });
 }

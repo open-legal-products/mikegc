@@ -1,9 +1,10 @@
 # Archived: Legal Workflows — Design Spec
 
 > Historical design proposal recorded on 2026-06-29. Its file paths and
-> workflow-loading architecture are no longer current. System workflows now
-> come from the `mikegc-workflows` repository and are generated into Mike as
-> described in [CONTRIBUTING.md](../../../CONTRIBUTING.md#system-workflows).
+> workflow-loading architecture are no longer current. Workflows are now called
+> skills; system skills come from the `mikegc-skills` repository and are
+> synchronized into Mike as described in
+> [CONTRIBUTING.md](../../../CONTRIBUTING.md#system-skills).
 
 Date: 2026-06-29
 

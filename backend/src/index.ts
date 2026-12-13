@@ -4,6 +4,10 @@ import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
+import { createServerSupabase } from "./lib/supabase";
+import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
+import { preloadPiModelLayer } from "./lib/llm/pi/load";
+import { isDesktopBackend } from "./lib/desktop";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
@@ -21,6 +25,7 @@ import {
 import { reportError } from "./lib/observability/sentry";
 import { drainStdout } from "./lib/log";
 import { flushToolActivity } from "./lib/toolActivity";
+import { flushModelUsage } from "./lib/llm/usageRecorder";
 import {
   closeHttpServer,
   createShutdown,
@@ -146,6 +151,9 @@ async function main(): Promise<void> {
   // provably absent and only warns when the answer is unavailable, so the
   // cost of gating is one round trip of boot latency, never a crash loop.
   await enforceDocumentLifecycleMigration();
+  if (process.env.MIKE_DESKTOP_PI_JOURNAL_DIR) {
+    await recoverDesktopChatTurns(createServerSupabase(), process.env.MIKE_DESKTOP_PI_JOURNAL_DIR);
+  }
 
   server = listenOrFail(
     app,
@@ -161,6 +169,13 @@ async function main(): Promise<void> {
       }
       // WORKERS_MODE === "none": a standalone worker process owns background
       // work (node dist/worker.js).
+      if (isDesktopBackend()) {
+        // Best effort: a turn loads these itself if this has not finished.
+        void Promise.all([
+          preloadPiModelLayer(),
+          preloadDesktopJournal(),
+        ]).catch(() => {});
+      }
     },
     undefined,
     HOST,
@@ -180,9 +195,12 @@ async function stopBackgroundWork(): Promise<void> {
     await stopAllWorkers();
     // Inline jobs make tool calls too; log what they counted while stopping.
     flushToolActivity();
+    await flushModelUsage();
     await drainStdout();
     return;
   }
+  // The model usage this process recorded; worker threads write their own.
+  await flushModelUsage();
   await drainStdout();
   await Promise.all(
     [...workerThreads.values()].map(

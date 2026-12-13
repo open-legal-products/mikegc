@@ -43,6 +43,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  LAUNCH_ARGS,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
   packagedAppBinary,
@@ -181,7 +182,7 @@ const assert = (cond, msg) => {
 
 const app = spawn(
   APP_BINARY,
-  [`--remote-debugging-port=${CDP_PORT}`, `--server-url=${SERVER_URL}`],
+  [`--remote-debugging-port=${CDP_PORT}`, `--server-url=${SERVER_URL}`, ...LAUNCH_ARGS],
   {
     stdio: "ignore",
     detached: false,
@@ -223,7 +224,7 @@ try {
     await page.waitForURL((url) => !/\/(login|signup)/.test(url.href), {
       timeout: 30_000,
     });
-    // Signup hands off to the four-step onboarding wizard; the sidebar only
+    // Signup hands off to the onboarding wizard; the sidebar only
     // exists on the other side of it.
     await completeOnboardingIfRequired(page, {
       name: "Desktop Flows E2E",

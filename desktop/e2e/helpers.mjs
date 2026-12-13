@@ -26,6 +26,10 @@ import path from "node:path";
 export const MAC_DIST_DIR = process.arch === "arm64" ? "mac-arm64" : "mac";
 
 export function packagedAppBinary(desktopDir) {
+  if (process.platform === "win32") {
+    const directory = process.arch === "x64" ? "win-unpacked" : `win-${process.arch}-unpacked`;
+    return path.join(desktopDir, "dist", directory, "MikeGC.exe");
+  }
   return path.join(
     desktopDir,
     "dist",
@@ -35,6 +39,31 @@ export function packagedAppBinary(desktopDir) {
     "MacOS",
     "MikeGC",
   );
+}
+
+// After a run that was killed, macOS stops the next launch of the same app to
+// ask whether to reopen its windows, and no window opens until someone
+// answers. Every suite launches with this so one failed run cannot stall the
+// next.
+export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
+
+// desktop/src/pages/file-access.html, the set-up screen shown once before the
+// local workspace opens on macOS. Continue records the folder shown for saved
+// files and "Open Mike when you log in". Under any suite neither reaches the
+// real machine: the proposed folder is MIKE_DOWNLOAD_DIR, or lies inside
+// MIKE_USER_DATA_DIR; "Choose folder…" answers from MIKE_E2E_PICK_FOLDER; the
+// login item is a file named by MIKE_E2E_LOGIN_ITEM, or memory
+// (desktop/src/file-access.js, desktop/src/login-item.js).
+export const FILE_ACCESS_HEADING = "Set up MikeGC on this Mac";
+export const FILE_ACCESS_REVISIT_HEADING = "MikeGC on this Mac";
+export const FILE_ACCESS_CONTINUE = "Continue";
+export const CHOOSE_FOLDER = "Choose folder…";
+export const OPEN_AT_LOGIN = "Open MikeGC when you log in";
+
+/** Continue on the set-up screen, which must be showing. */
+export async function continueSetup(page) {
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 120_000 });
+  await page.getByRole("button", { name: FILE_ACCESS_CONTINUE, exact: true }).click();
 }
 
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything
@@ -90,9 +119,10 @@ export async function signUpThroughUi(page, { email, password }) {
  * Step 1 (/onboarding/profile) collects Name + Organisation — the two fields
  * the old signup form used to ask for, which is why they are filled here — and
  * step 2 (/onboarding/practice) collects optional practice details. "Skip"
- * advances to step 3 (/onboarding/invitations); "Continue" advances to step 4
- * (/onboarding/models, the provider key grid), where "Finish" completes
- * onboarding and replaces the URL with /assistant.
+ * advances to the invitations step (/onboarding/invitations) only for someone
+ * with pending invitations to answer, where "Continue" moves on; everyone else
+ * goes straight to the last step (/onboarding/models, the provider key grid),
+ * where "Finish" completes onboarding and replaces the URL with /assistant.
  */
 export async function completeOnboardingIfRequired(
   page,
@@ -125,11 +155,15 @@ export async function completeOnboardingIfRequired(
       await continueButton.click();
       await page.waitForURL(/\/onboarding\/practice/, { timeout: 20_000 });
       await page.getByRole("button", { name: "Skip", exact: true }).click();
-      await page.waitForURL(/\/onboarding\/invitations/, { timeout: 20_000 });
-      await page
-        .getByRole("button", { name: "Continue", exact: true })
-        .click();
-      await page.waitForURL(/\/onboarding\/models/, { timeout: 20_000 });
+      await page.waitForURL(/\/onboarding\/(invitations|models)/, {
+        timeout: 20_000,
+      });
+      if (new URL(page.url()).pathname === "/onboarding/invitations") {
+        await page
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+        await page.waitForURL(/\/onboarding\/models/, { timeout: 20_000 });
+      }
       await page.getByRole("button", { name: "Finish", exact: true }).click();
     }
   }

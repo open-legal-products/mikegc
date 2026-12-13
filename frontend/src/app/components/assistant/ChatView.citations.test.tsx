@@ -36,8 +36,8 @@ vi.mock("@/app/contexts/ChatHistoryContext", () => ({
 }));
 vi.mock("./ChatInput", () => ({ ChatInput: () => <div>Chat input</div> }));
 vi.mock("./UserMessage", () => ({ UserMessage: () => null }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("./ChatAccessModal", () => ({ ChatAccessModal: () => null }));
 // Keep the tab helpers (ChatView computes tab ids with them) and stub only
@@ -129,7 +129,7 @@ const citation: Citation = {
         title: "agreement.docx",
         type: "docx",
         metadata: [],
-        quotes: [{ quote: "the quoted clause", target: { page: 1 } }],
+        quote: { quote: "the quoted clause", target: { page: 1 } },
         version_id: null,
         version_number: null,
     },

@@ -1,4 +1,4 @@
-# End-to-end Playwright suite (auth, chat, projects, tabular reviews, workflows).
+# End-to-end Playwright suite (auth, chat, projects, tabular reviews, skills).
 #
 # This workflow is what makes the e2e suite a MERGE GATE: it runs on every pull
 # request into a protected branch, boots a full local stack (Supabase + backend
@@ -20,6 +20,10 @@ on:
   workflow_dispatch:
   # Include stacked PRs whose base is another feature branch.
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   # Nightly run against the default branch, so drift that lands BETWEEN pull
   # requests (a dependency bump, a Supabase CLI change, an upstream UI tweak
   # breaking a selector) is caught within a day instead of surfacing on the next
@@ -35,7 +39,7 @@ permissions:
 
 # Don't pile up runs on rapid pushes to the same PR.
 concurrency:
-  group: e2e-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: e2e-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Development stress (the `next dev` renderer) is 3-4x slower than the
@@ -50,7 +54,7 @@ concurrency:
 jobs:
   synthetic:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     # The Playwright `synthetic` project (assistant-streaming and
     # tabular-chat-lifecycle) mocks every /api call inside the browser, so it
     # needs only the web app: no Supabase, backend or account. Running it here
@@ -85,6 +89,18 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             frontend/package-lock.json
+      # Next.js build cache (https://nextjs.org/docs/pages/guides/ci-build-caching).
+      # Placed before the installs so hashFiles never walks node_modules.
+      - name: Cache Next.js build
+        if: matrix.renderer == 'production'
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/frontend/.next/cache
+          # Generate a new cache whenever packages or source files change.
+          key: ${{ runner.os }}-nextjs-e2e-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/*.js', '**/*.jsx', '**/*.ts', '**/*.tsx') }}
+          # If source files changed but packages didn't, rebuild from a prior cache.
+          restore-keys: |
+            ${{ runner.os }}-nextjs-e2e-${{ hashFiles('**/package-lock.json') }}-
       - run: npm ci
       - run: npm ci --prefix frontend
       - name: Ensure lightningcss native binary
@@ -136,7 +152,7 @@ jobs:
 
   playwright:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: ${{ matrix.renderer == 'production' && 'playwright' || 'Playwright (development stress)' }}
     timeout-minutes: 60
     strategy:
@@ -165,6 +181,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      # Next.js build cache (https://nextjs.org/docs/pages/guides/ci-build-caching).
+      # Placed before the installs so hashFiles never walks node_modules.
+      - name: Cache Next.js build
+        if: matrix.renderer == 'production'
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/frontend/.next/cache
+          # Generate a new cache whenever packages or source files change.
+          key: ${{ runner.os }}-nextjs-e2e-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/*.js', '**/*.jsx', '**/*.ts', '**/*.tsx') }}
+          # If source files changed but packages didn't, rebuild from a prior cache.
+          restore-keys: |
+            ${{ runner.os }}-nextjs-e2e-${{ hashFiles('**/package-lock.json') }}-
 
       # Three installs: the root package (Playwright + the e2e tooling), the
       # backend API, and the Next.js web app. Each carries its own lockfile in
@@ -359,7 +388,7 @@ jobs:
             echo "R2_BUCKET_NAME=mike"
             # Keep the release-job fixture reproducible even when the source
             # repository's main branch changes independently of this PR.
-            echo "MIKE_WORKFLOWS_REF=39a806580fc5dcfd5605e564a62a5dd98855f2ca"
+            echo "MIKE_SKILLS_REF=39a806580fc5dcfd5605e564a62a5dd98855f2ca"
             echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
             echo "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL"
             # Error reporting is on by default; CI runs must not report.
@@ -368,8 +397,8 @@ jobs:
 
       # Production runs this as a release job after migrations and before the
       # backend starts. E2E must exercise the same ordering so defaults exist.
-      - name: Sync Mike workflow catalog
-        run: npm run sync:workflows --prefix backend
+      - name: Sync Mike skill catalog
+        run: npm run sync:skills --prefix backend
 
       - name: Start backend API
         run: npm run dev --prefix backend &
@@ -396,13 +425,13 @@ jobs:
       - name: Warm development routes
         if: matrix.renderer == 'development'
         run: |
-          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews workflows settings \
+          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews skills settings \
             intake/requests intake/new intake/dashboard intake/rules intake/settings; do
             curl --fail --silent --max-time 120 "http://localhost:3000/$route" > /dev/null
           done
           for route in intake/warm assistant/chat/warm projects/warm projects/warm/assistant/chat/warm \
             projects/warm/folders/warm projects/warm/tabular-reviews/warm tabular-reviews/warm \
-            workflows/assistant/warm workflows/tabular-review/warm; do
+            skills/assistant/warm skills/tabular-review/warm; do
             curl --silent --max-time 180 --output /dev/null "http://localhost:3000/$route" &
           done
           wait
