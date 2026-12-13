@@ -467,6 +467,17 @@ describe("the intake mailbox", () => {
     expect(result).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/tenant ID, client ID and secret/) });
     expect(row().email_provider).toBeNull();
   });
+  it("refuses an overlong address before matching it against the address pattern", async () => {
+    // The pattern backtracks over a long run of dots that ends in a second
+    // "@": about 13 seconds for this value, during which nothing else runs.
+    const started = performance.now();
+    const result = await connectIntakeMailbox(memory.db, scope(owner), {
+      provider: "gmail",
+      mailbox: `a@${".".repeat(100_000)}@`,
+    });
+    expect(result).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/intake address/) });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
   it("connects Google Workspace from the mailbox's current history, with the deployment's service account", async () => {
     // Neither the organization nor the deployment has a service account.
     expect(

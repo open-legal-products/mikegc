@@ -712,7 +712,9 @@ export async function connectIntakeMailbox(
   if (!current.ok) return current;
   const row = current.data;
   const mailbox = input.mailbox.trim().toLowerCase();
-  if (!EMAIL.test(mailbox) || mailbox.length > 320)
+  // Length first: the pattern backtracks on a long run of dots, so it only
+  // ever reads a value short enough to be an address.
+  if (mailbox.length > 320 || !EMAIL.test(mailbox))
     return failure("validation", "Enter the intake address, such as intake@example.com.");
   const patch: Record<string, unknown> = {
     email_provider: input.provider,
