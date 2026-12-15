@@ -531,6 +531,13 @@ source disagree.
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.
 
+MikeGC lists the secrets only its own code reads in
+`backend/src/lib/roleSecrets.deployment.ts`, which the same test checks:
+`INTAKE_GMAIL_SERVICE_ACCOUNT_KEY` (automated intake's shared Gmail service
+account) goes to `api` and `worker`. The intake channels' own credentials are
+stored in the database, encrypted with `MCP_CONNECTORS_ENCRYPTION_SECRET`,
+which both of those roles hold.
+
 Two things enforce this:
 
 - `backend/scripts/run-role.sh <role> <command>` starts the command without
