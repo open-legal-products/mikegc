@@ -58,6 +58,7 @@ import {
   signInWithPassword,
   signInOptions,
   signOut,
+  signOutEverywhere,
   signUpWithEmail,
   startGoogleOAuth,
   ssoRequestSchema,
@@ -124,20 +125,31 @@ const SESSIONS_NOT_REVOKED_MESSAGE =
   "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.";
 
 /**
- * Ask Auth to end the session (or every session). auth-js returns a failed
- * revoke as `{ error }` and throws only for what it does not recognise, so
- * both are read here. A failure is reported once as a warning: a GoTrue that
- * cannot revoke sessions is an outage worth seeing. Returns whether Auth
- * accepted the request.
+ * Ask Auth to end this device's session, or every session of the account.
+ * Returns whether Auth confirmed it.
+ *
+ * The two scopes read Auth's answer differently (see signOut and
+ * signOutEverywhere in auth.service.ts): a refused or absent session means
+ * this device is signed out, and means nothing was confirmed about the
+ * others. A failure is reported once as a warning: an Auth that cannot
+ * revoke sessions is worth seeing. A request that carried no session is not
+ * reported, because Auth was never asked.
  */
 async function revokeSessions(
-  client: Parameters<typeof signOut>[0],
+  client: SupabaseClient,
   scope: "global" | "local",
   label: string,
 ): Promise<boolean> {
   let cause: unknown;
   try {
-    cause = (await signOut(client, scope))?.error ?? null;
+    if (scope === "global") {
+      const outcome = await signOutEverywhere(client);
+      if (outcome.revoked) return true;
+      if (!outcome.cause) return false;
+      cause = outcome.cause;
+    } else {
+      cause = (await signOut(client))?.error ?? null;
+    }
   } catch (error) {
     cause = error;
   }

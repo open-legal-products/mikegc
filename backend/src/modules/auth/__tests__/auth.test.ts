@@ -23,6 +23,9 @@ const {
       resetPasswordForEmail: vi.fn(),
       signOut: vi.fn(),
       setSession: vi.fn(),
+      // Ending every session goes through admin.signOut with the caller's
+      // own access token (signOutEverywhere in auth.service.ts).
+      admin: { signOut: vi.fn() },
       mfa: {
         verify: vi.fn(),
         challengeAndVerify: vi.fn(),
@@ -110,7 +113,13 @@ describe("auth routes", () => {
       method.mockReset();
     }
     adminApi.updateUserById.mockReset();
+    authClient.auth.admin.signOut.mockReset();
   });
+
+  /** A request whose cookies hold a session, as sign-out everywhere needs. */
+  function signedIn() {
+    authClient.auth.getSession.mockResolvedValue({ data: { session }, error: null });
+  }
 
   it("rejects an auth mutation from an untrusted origin", async () => {
     const response = await request(app)
@@ -666,8 +675,9 @@ describe("auth routes", () => {
 
   it.each(["resolved", "rejected"])("does not report success for a sign-out everywhere whose revoke %s with an error", async (mode) => {
     const cause = new Error("upstream unavailable");
-    if (mode === "resolved") authClient.auth.signOut.mockResolvedValue({ error: cause });
-    else authClient.auth.signOut.mockRejectedValue(cause);
+    signedIn();
+    if (mode === "resolved") authClient.auth.admin.signOut.mockResolvedValue({ data: null, error: cause });
+    else authClient.auth.admin.signOut.mockRejectedValue(cause);
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const response = await request(app)
@@ -683,11 +693,13 @@ describe("auth routes", () => {
     // This browser is signed out either way.
     expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
     expect(reportError).toHaveBeenCalledOnce();
+    expect((reportError.mock.calls[0][0] as AppError).cause).toBe(cause);
     consoleError.mockRestore();
   });
 
   it("answers 204 for a sign-out everywhere that Auth accepted", async () => {
-    authClient.auth.signOut.mockResolvedValue({ error: null });
+    signedIn();
+    authClient.auth.admin.signOut.mockResolvedValue({ data: null, error: null });
 
     const response = await request(app)
       .post("/auth/logout")
@@ -695,7 +707,10 @@ describe("auth routes", () => {
       .send({ scope: "global" });
 
     expect(response.status).toBe(204);
-    expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+    expect(authClient.auth.admin.signOut).toHaveBeenCalledWith(session.access_token, "global");
+    // Never through auth.signOut, which reports a refused revoke as success
+    // (auth.signOutEverywhere.test.ts).
+    expect(authClient.auth.signOut).not.toHaveBeenCalled();
     expect(reportError).not.toHaveBeenCalled();
   });
 
@@ -704,10 +719,11 @@ describe("auth routes", () => {
     beforeEach(() => {
       authClient.auth.getUser.mockResolvedValue({ data: { user: changed }, error: null });
       authClient.auth.updateUser.mockResolvedValue({ data: { user: changed }, error: null });
+      signedIn();
     });
 
     it("says the other sessions were ended when Auth revoked them", async () => {
-      authClient.auth.signOut.mockResolvedValue({ error: null });
+      authClient.auth.admin.signOut.mockResolvedValue({ data: null, error: null });
 
       const response = await request(app)
         .patch("/auth/password")
@@ -716,14 +732,14 @@ describe("auth routes", () => {
 
       expect(response.status).toBe(200);
       expect(response.body.sessionsRevoked).toBe(true);
-      expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+      expect(authClient.auth.admin.signOut).toHaveBeenCalledWith(session.access_token, "global");
       expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
     });
 
     it.each(["resolved", "rejected"])("says they were not when the revoke %s with an error, and still changes the password", async (mode) => {
       const cause = new Error("upstream unavailable");
-      if (mode === "resolved") authClient.auth.signOut.mockResolvedValue({ error: cause });
-      else authClient.auth.signOut.mockRejectedValue(cause);
+      if (mode === "resolved") authClient.auth.admin.signOut.mockResolvedValue({ data: null, error: cause });
+      else authClient.auth.admin.signOut.mockRejectedValue(cause);
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
       const response = await request(app)
@@ -747,6 +763,7 @@ describe("auth routes", () => {
       expect(response.status).toBe(200);
       expect(response.body).not.toHaveProperty("sessionsRevoked");
       expect(authClient.auth.signOut).not.toHaveBeenCalled();
+      expect(authClient.auth.admin.signOut).not.toHaveBeenCalled();
     });
   });
 

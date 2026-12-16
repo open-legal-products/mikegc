@@ -287,8 +287,65 @@ export async function currentUser(
   return { user: data.user, error };
 }
 
-export function signOut(client: SupabaseClient, scope: "global" | "local") {
-  return client.auth.signOut({ scope });
+/**
+ * End this device's session. auth-js reads a 401, 403 or 404 from Auth as
+ * "already signed out" and returns no error, and it returns none when there
+ * is no session to end. For one device that is the truth: it is signed out.
+ * It says nothing about any other session, so ending every session goes
+ * through signOutEverywhere below.
+ */
+export function signOut(client: SupabaseClient) {
+  return client.auth.signOut({ scope: "local" });
+}
+
+/**
+ * Whether Auth confirmed that every session of the account was ended.
+ * `cause` is what stopped it, or null when the request carried no session to
+ * revoke with (nothing was asked of Auth, so nothing failed there).
+ */
+export type SignOutEverywhereResult =
+  | { revoked: true }
+  | { revoked: false; cause: unknown };
+
+/**
+ * End every session of the signed-in account, and say whether Auth did it.
+ *
+ * `auth.signOut({ scope: "global" })` cannot answer that. It returns
+ * `error: null` when Auth refused the request with 401, 403 or 404 and when
+ * it had no access token to send, and in none of those cases was another
+ * session ended. So the revoke is sent through the same client's
+ * `admin.signOut`, the call `signOut` itself makes, which returns Auth's
+ * answer unfiltered. It carries the user's own access token and the
+ * publishable key, never a service-role key.
+ *
+ * Anything but an accepted request is "not confirmed". This device is then
+ * signed out on its own, so "you are signed out on this device" holds
+ * whatever became of the rest.
+ */
+export async function signOutEverywhere(
+  client: SupabaseClient,
+): Promise<SignOutEverywhereResult> {
+  let cause: unknown = null;
+  try {
+    const { data, error: sessionError } = await client.auth.getSession();
+    const accessToken = data.session?.access_token;
+    if (accessToken) {
+      const { error } = await client.auth.admin.signOut(accessToken, "global");
+      if (!error) return { revoked: true };
+      cause = error;
+    } else {
+      cause = sessionError ?? null;
+    }
+  } catch (error) {
+    cause = error;
+  }
+  try {
+    await signOut(client);
+  } catch {
+    // The caller clears this device's cookies either way, and `cause`
+    // already says why the other sessions are not confirmed ended.
+  }
+  return { revoked: false, cause };
 }
 
 export function updateEmail(
