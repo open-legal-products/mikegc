@@ -5,8 +5,6 @@ import { useRouter } from "next/navigation";
 import {
     AuthApiError,
     login,
-    signup,
-    updateAuthPassword,
 } from "@/app/lib/authApi";
 import { completeUserOnboarding, getUserProfile } from "@/app/lib/mikeApi";
 import {
@@ -96,6 +94,11 @@ declare global {
     interface Window {
         mikeDesktop?: {
             guestCredentials?: () => Promise<GuestCredentials | null>;
+            /**
+             * Has the shell create the guest account, or give an existing one
+             * the shell's password again. True when it may now sign in.
+             */
+            provisionGuestAccount?: () => Promise<boolean>;
         };
     }
 }
@@ -225,20 +228,18 @@ export default function LoginPage() {
                 ) {
                     throw loginError;
                 }
-                // First use: the guest account doesn't exist yet. Local mode
-                // autoconfirms signups, so /signup returns a session directly
-                // and requiresEmailConfirmation is false; if a deployment ever
-                // did require confirmation there is no inbox to confirm from,
-                // so surface that as an error rather than a dead end.
-                const result = await signup(guest.email);
-                if (result.requiresEmailConfirmation) {
-                    throw new Error(
-                        "Guest sign-in needs an auto-confirming local stack.",
-                    );
+                // The guest account doesn't exist yet, or an earlier
+                // attempt stopped before it had this password. The shell
+                // creates or repairs it itself, in one step that can be
+                // repeated: signing up from here and setting the password
+                // in a second request left the account locked whenever the
+                // app quit between the two, with no inbox to recover from.
+                const provisioned =
+                    await window.mikeDesktop?.provisionGuestAccount?.();
+                if (!provisioned) {
+                    throw new Error("The local guest account could not be set up.");
                 }
-                // Sign-up takes no password; the session it just returned
-                // sets the guest's, so the next click can log in with it.
-                await updateAuthPassword(guest.password);
+                await login(guest.email, guest.password);
             }
             // A local workspace needs no cloud account or practice questionnaire.
             // These optional details remain editable in Settings.

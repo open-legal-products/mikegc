@@ -818,25 +818,54 @@ ipcMain.handle("mike:show-folder", (event, which) => {
   }
   openExternalOrCapture(pathToFileURL(folder).href);
 });
-ipcMain.handle("mike:guest-credentials", (event) => {
-  // The one bridge call the PRODUCT may make (everything above is
-  // shell-pages-only): the login page asks for the local guest account and
-  // shows "Continue as guest" when it gets one. Answer only in local mode
-  // and only to the local frontend itself — a hosted page, or anything a
-  // hosted page manages to load in this window, must never be able to pull
-  // credentials out of the shell.
-  if (currentMode() !== "local" || !fromMainFrame(event)) return null;
-  let senderOrigin;
+// The two bridge calls the PRODUCT may make (everything above is
+// shell-pages-only), both for the login page's "Continue as guest". Answer
+// only in local mode and only to the local frontend itself — a hosted page,
+// or anything a hosted page manages to load in this window, must never be
+// able to pull credentials out of the shell or have it touch an account.
+function fromLocalFrontend(event) {
+  if (currentMode() !== "local" || !fromMainFrame(event)) return false;
   try {
-    senderOrigin = new URL(event.senderFrame?.url ?? "").origin;
+    return (
+      new URL(event.senderFrame?.url ?? "").origin ===
+      new URL(LOCAL_FRONTEND_URL).origin
+    );
   } catch {
-    return null;
+    return false;
   }
-  if (senderOrigin !== new URL(LOCAL_FRONTEND_URL).origin) return null;
+}
+function localSecrets() {
   const { dataPaths } = require("./local/config");
   const { loadOrCreateSecrets } = require("./local/secrets");
-  const secrets = loadOrCreateSecrets(dataPaths(app).secretsFile);
+  return loadOrCreateSecrets(dataPaths(app).secretsFile);
+}
+ipcMain.handle("mike:guest-credentials", (event) => {
+  // The login page shows "Continue as guest" when it gets an answer.
+  if (!fromLocalFrontend(event)) return null;
+  const secrets = localSecrets();
   return { email: secrets.guestEmail, password: secrets.guestPassword };
+});
+ipcMain.handle("mike:provision-guest-account", async (event) => {
+  // Asked for when the guest's credentials are refused: the account does not
+  // exist yet, or an earlier attempt stopped before it had the shell's
+  // password. The shell creates or repairs it against its own GoTrue (see
+  // local/guest.js); the page only learns whether it may sign in again.
+  if (!fromLocalFrontend(event)) return false;
+  try {
+    const { PORTS } = require("./local/config");
+    const { ensureGuestAccount } = require("./local/guest");
+    const secrets = localSecrets();
+    await ensureGuestAccount({
+      authUrl: `http://127.0.0.1:${PORTS.gotrue}`,
+      serviceRoleKey: secrets.serviceRoleKey,
+      email: secrets.guestEmail,
+      password: secrets.guestPassword,
+    });
+    return true;
+  } catch (err) {
+    console.error("[mike-desktop] guest account provisioning failed", err?.message ?? err);
+    return false;
+  }
 });
 
 // ---------------------------------------------------------------------------

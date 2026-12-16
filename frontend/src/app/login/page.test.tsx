@@ -294,24 +294,24 @@ describe("LoginPage", () => {
         expect(completeUserOnboarding).not.toHaveBeenCalled();
     });
 
-    it("falls back to signup the first time a guest ever clicks", async () => {
+    it("has the shell create the account the first time a guest ever clicks", async () => {
+        const provisionGuestAccount = vi.fn().mockResolvedValue(true);
         (window as unknown as Record<string, unknown>).mikeDesktop = {
             guestCredentials: () =>
                 Promise.resolve({
                     email: "guest@mike.local",
                     password: "per-install-secret",
                 }),
+            provisionGuestAccount,
         };
-        // No such account yet: /auth/login 401s, and the local stack
-        // autoconfirms the signup that follows.
-        login.mockRejectedValue(
-            new AuthApiError(401, "invalid_credentials", "Invalid credentials"),
-        );
+        // No such account yet: /auth/login 401s. The shell then creates it
+        // with the password already set, and the same login succeeds.
+        login
+            .mockRejectedValueOnce(
+                new AuthApiError(401, "invalid_credentials", "Invalid credentials"),
+            )
+            .mockResolvedValueOnce({ user: { id: "guest-1" } });
         getUserProfile.mockResolvedValue({ onboardingComplete: false });
-        signup.mockResolvedValue({
-            user: { id: "guest-1" },
-            requiresEmailConfirmation: false,
-        });
         const user = userEvent.setup();
         render(<LoginPage />);
 
@@ -319,14 +319,101 @@ describe("LoginPage", () => {
             await screen.findByRole("button", { name: "Continue on this Mac" }),
         );
 
-        // Sign-up takes no password; the session it returns sets the
-        // guest's, so the next click logs in with it.
-        expect(signup).toHaveBeenCalledWith("guest@mike.local");
-        expect(updateAuthPassword).toHaveBeenCalledWith("per-install-secret");
-        expect(updateAuthPassword.mock.invocationCallOrder[0]).toBeGreaterThan(
-            signup.mock.invocationCallOrder[0],
+        expect(provisionGuestAccount).toHaveBeenCalledTimes(1);
+        expect(login).toHaveBeenCalledTimes(2);
+        expect(login).toHaveBeenLastCalledWith(
+            "guest@mike.local",
+            "per-install-secret",
         );
+        expect(login.mock.invocationCallOrder[1]).toBeGreaterThan(
+            provisionGuestAccount.mock.invocationCallOrder[0],
+        );
+        // The page no longer signs the guest up or sets a password itself.
+        expect(signup).not.toHaveBeenCalled();
+        expect(updateAuthPassword).not.toHaveBeenCalled();
         expect(completeUserOnboarding).toHaveBeenCalledWith();
+        expect(push).toHaveBeenCalledWith("/assistant");
+    });
+
+    it("lets a guest back in after their first setup was interrupted", async () => {
+        // The account was created, but the app quit before it was given the
+        // shell's password: logging in is refused, and signing up again meets
+        // the existing account. guest@mike.local has no inbox to recover from.
+        let passwordAssigned = false;
+        login.mockImplementation(async () => {
+            if (!passwordAssigned)
+                throw new AuthApiError(401, "invalid_credentials", "Invalid credentials");
+            return { user: { id: "guest-1" } };
+        });
+        signup.mockRejectedValue(
+            new AuthApiError(422, "user_already_exists", "User already registered"),
+        );
+        (window as unknown as Record<string, unknown>).mikeDesktop = {
+            guestCredentials: () =>
+                Promise.resolve({
+                    email: "guest@mike.local",
+                    password: "per-install-secret",
+                }),
+            // The shell gives the existing account its password again.
+            provisionGuestAccount: async () => {
+                passwordAssigned = true;
+                return true;
+            },
+        };
+        getUserProfile.mockResolvedValue({ onboardingComplete: false });
+        const user = userEvent.setup();
+        render(<LoginPage />);
+
+        await user.click(
+            await screen.findByRole("button", { name: "Continue on this Mac" }),
+        );
+
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(signup).not.toHaveBeenCalled();
+        expect(refreshSession).toHaveBeenCalled();
+        expect(push).toHaveBeenCalledWith("/assistant");
+    });
+
+    it("says so, and can be retried, when the shell cannot set the account up", async () => {
+        const provisionGuestAccount = vi
+            .fn()
+            .mockResolvedValueOnce(false)
+            .mockResolvedValueOnce(true);
+        (window as unknown as Record<string, unknown>).mikeDesktop = {
+            guestCredentials: () =>
+                Promise.resolve({
+                    email: "guest@mike.local",
+                    password: "per-install-secret",
+                }),
+            provisionGuestAccount,
+        };
+        login.mockRejectedValue(
+            new AuthApiError(401, "invalid_credentials", "Invalid credentials"),
+        );
+        getUserProfile.mockResolvedValue({ onboardingComplete: true });
+        const user = userEvent.setup();
+        render(<LoginPage />);
+
+        await user.click(
+            await screen.findByRole("button", { name: "Continue on this Mac" }),
+        );
+        expect(screen.getByRole("alert")).toHaveTextContent(
+            "Unable to continue as guest right now. Please try again.",
+        );
+        expect(signup).not.toHaveBeenCalled();
+        expect(push).not.toHaveBeenCalled();
+
+        // A second click is a fresh attempt, and finishes the job.
+        login
+            .mockReset()
+            .mockRejectedValueOnce(
+                new AuthApiError(401, "invalid_credentials", "Invalid credentials"),
+            )
+            .mockResolvedValueOnce({ user: { id: "guest-1" } });
+        await user.click(
+            screen.getByRole("button", { name: "Continue on this Mac" }),
+        );
+        expect(provisionGuestAccount).toHaveBeenCalledTimes(2);
         expect(push).toHaveBeenCalledWith("/assistant");
     });
 

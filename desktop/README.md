@@ -115,9 +115,14 @@ screen when the server is unreachable.
 
 The shell's bundled pages can change the connection and start the local stack.
 Those operations are denied to the hosted web app and child frames. The local
-frontend's main frame has one additional read-only bridge: it can obtain this
-installation's generated guest credentials for **Continue on this Mac**. A
-normal browser or a remote deployment receives no local guest credentials.
+frontend's main frame has two additional bridges for **Continue on this Mac**:
+it can obtain this installation's generated guest credentials, and it can ask
+the shell to create the local guest account or give an existing one those
+credentials again (so a setup interrupted by a quit or crash finishes on the
+next click). The shell does that against its own local auth service with the
+per-install service key; the page passes no arguments and learns only whether
+it worked. A normal browser or a remote deployment receives no local guest
+credentials and cannot trigger this.
 
 ## Native PostgREST linkage
 
