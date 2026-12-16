@@ -29,6 +29,7 @@ import { reportFault,
 } from "@/app/lib/userFacingError";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 import { textLayerNotice } from "@/app/lib/textLayerWarning";
+import { invalidateDocxBytes } from "@/app/hooks/useFetchDocxBytes";
 import {
     LIQUID_FLOAT_PANEL_SURFACE_CLASS,
     LIQUID_GLASS_FLAT_CLASS,
@@ -294,6 +295,15 @@ export function DocumentSidePanel({
     const selectedVersionNumber =
         selectedVersion?.version_number ?? doc.active_version_number ?? null;
     const selectedUploadedAt = selectedVersion?.created_at ?? doc.created_at;
+    // Replacing a version's file keeps its id but rewrites its upload time
+    // and size. The DOCX and PPTX viewers cache bytes per document and
+    // version, so this key both remounts the viewer and names the bytes it
+    // reads: a replaced version must fetch again, not show the previous file.
+    const selectedBytesKey = JSON.stringify([
+        selectedVersionId ?? "current",
+        selectedUploadedAt ?? null,
+        selectedSizeBytes ?? null,
+    ]);
     const selectedExtension = filenameExtension(selectedFilename);
     const replaceFileType = replaceTargetVersion
         ? fileTypeForVersion(replaceTargetVersion, selectedFileType)
@@ -417,6 +427,9 @@ export function DocumentSidePanel({
                 replaceFile,
                 replaceFile.name,
             );
+            // Other open viewers (assistant and project panels) cache this
+            // version's bytes under their own keys: none may serve the old file.
+            invalidateDocxBytes(documentId, targetId);
             setReplaceConfirmOpen(false);
             setReplaceTargetVersion(null);
             setReplaceFile(null);
@@ -605,9 +618,10 @@ export function DocumentSidePanel({
                         {selectedViewType === "spreadsheet" ? (
                             <SpreadsheetView
                                 rounded="top-right"
-                                key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
+                                key={selectedBytesKey}
                                 documentId={doc.id}
                                 versionId={selectedVersionId}
+                                refetchKey={selectedBytesKey}
                                 displayUrl={displayUrl}
                             />
                         ) : selectedViewType === "docx" ? (
@@ -616,28 +630,31 @@ export function DocumentSidePanel({
                                 // A read-only preview: no EigenPal editing toolbar.
                                 toolbarVisible={false}
                                 filename={doc.filename}
-                                key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
+                                key={selectedBytesKey}
                                 documentId={doc.id}
                                 versionId={selectedVersionId}
+                                refetchKey={selectedBytesKey}
                                 displayUrl={displayUrl}
                             />
                         ) : selectedViewType === "presentation" ? (
                             <PptxView
                                 rounded="top-right"
                                 filename={selectedFilename}
-                                key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
+                                key={selectedBytesKey}
                                 documentId={doc.id}
                                 versionId={selectedVersionId}
+                                refetchKey={selectedBytesKey}
                                 displayUrl={displayUrl}
                             />
                         ) : (
                             <PdfView
                                 rounded="top-right"
-                                key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
+                                key={selectedBytesKey}
                                 doc={{
                                     document_id: doc.id,
                                     version_id: selectedVersionId,
                                 }}
+                                refetchKey={selectedBytesKey}
                                 displayUrl={displayUrl}
                             />
                         )}
