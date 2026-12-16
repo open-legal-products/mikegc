@@ -10,14 +10,17 @@ import {
     authGlassCardUIClassName,
     authInputUIClassName,
     AuthDividerUI,
+    dismissToastsWithKey,
     noticeActionClassName,
 } from "@mike/ui";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 import Link from "next/link";
 import { SiteLogo } from "@/app/components/site-logo";
-import { useAuth } from "@/app/contexts/AuthContext";
+import { SESSION_TOAST_KEY, useAuth } from "@/app/contexts/AuthContext";
 import { cn } from "@/app/lib/utils";
 import { SsoAuthButton } from "@/app/components/auth/SsoAuthButton";
 import { GoogleAuthButton } from "@/app/components/auth/GoogleAuthButton";
+import { useSignInOptions } from "@/app/hooks/useSignInOptions";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import {
@@ -107,12 +110,31 @@ export default function LoginPage() {
     }
     const [loginMode, setLoginMode] = useState<"account" | "guest" | null>(null);
     const [guest, setGuest] = useState<GuestCredentials | null>(null);
+    const { options: signInOptions, providersKnown } = useSignInOptions();
 
     useEffect(() => {
         if (!authLoading && isAuthenticated) {
             router.replace("/onboarding/profile");
         }
     }, [authLoading, isAuthenticated, router]);
+
+    // A failed session check on an app page raises a toast and then sends
+    // the visitor here, where this page shows the same failure itself.
+    useEffect(() => {
+        if (authError) dismissToastsWithKey(SESSION_TOAST_KEY);
+    }, [authError]);
+
+    // A new deployment has no accounts yet: its first visitor creates one.
+    useEffect(() => {
+        if (signInOptions.setupRequired) router.replace("/setup");
+    }, [router, signInOptions.setupRequired]);
+
+    // Offer only the providers this deployment has configured, and none
+    // until it has said which, so a button never appears and then vanishes.
+    // The server's hint (login/layout.tsx) normally says so before the first
+    // paint, which keeps the card from growing once the browser has asked.
+    const showGoogle = providersKnown && signInOptions.google;
+    const showSso = providersKnown && signInOptions.sso;
 
     useEffect(() => {
         let cancelled = false;
@@ -239,7 +261,7 @@ export default function LoginPage() {
                   disabled: loading,
               }
             : undefined
-        : sessionWarningOpen
+        : sessionWarningOpen && authError !== GATEWAY_MISCONFIGURED_MESSAGE
           ? {
                 label: retryingSession ? "Retrying..." : "Retry",
                 onClick: () => void handleRetrySession(),
@@ -334,18 +356,22 @@ export default function LoginPage() {
                                     {loading ? "Logging in..." : "Log in"}
                                 </PillButtonUI>
                             </div>
-                            {!guest && (
+                            {!guest && (showGoogle || showSso) && (
                                 <>
                                     <AuthDividerUI />
-                                    <GoogleAuthButton
-                                        onError={(nextError) => {
-                                            setLoginMode(null);
-                                            setError(nextError);
-                                        }}
-                                        disabled={loading}
-                                        onLoadingChange={setLoading}
-                                    />
-                                    <SsoAuthButton disabled={loading} />
+                                    {showGoogle && (
+                                        <GoogleAuthButton
+                                            onError={(nextError) => {
+                                                setLoginMode(null);
+                                                setError(nextError);
+                                            }}
+                                            disabled={loading}
+                                            onLoadingChange={setLoading}
+                                        />
+                                    )}
+                                    {showSso && (
+                                        <SsoAuthButton disabled={loading} />
+                                    )}
                                 </>
                             )}
                         </form>

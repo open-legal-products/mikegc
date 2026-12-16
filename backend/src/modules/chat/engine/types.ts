@@ -1,3 +1,5 @@
+import type { SourceDocument } from "@mike/contracts";
+
 // Re-exported so the chat modules that already import it from here keep
 // working; the definition lives in lib/log.ts.
 export { devLog } from "../../../lib/log";
@@ -13,7 +15,7 @@ export type DocStore = Map<
     file_type: string;
     filename: string;
     /** Identifies source material that must be copied before it is edited. */
-    source_kind?: "document" | "library_template" | "workflow_asset";
+    source_kind?: "document" | "library_template" | "skill_asset";
     /**
      * Request-scoped plain text that is already available in memory. Inline
      * documents still flow through read_document so their body only reaches
@@ -22,10 +24,17 @@ export type DocStore = Map<
     inline_text?: string;
     /** Search handles pin the source revision and reauthorize every subsequent read. */
     search_source?: { revision: string; userId: string; userEmail?: string | null };
+    /**
+     * A provider-backed source read during this request (see
+     * tools/externalSources.ts): the panel document without its body, which
+     * `inline_text` holds. Quotes cited from it must occur in that text
+     * verbatim; it has no stored version, permissions or file.
+     */
+    external_source?: SourceDocument;
   }
 >;
 
-export type WorkflowStore = Map<
+export type SkillStore = Map<
   string,
   {
     title: string;
@@ -53,6 +62,7 @@ export type DocIndex = Record<
 export type TabularCellStore = {
   columns: { index: number; name: string }[];
   documents: { id: string; filename: string }[];
+  loadCells?: (rowIds: string[], columns: number[]) => Promise<void>;
   /** key: `${colIndex}:${docId}` */
   cells: Map<
     string,
@@ -74,7 +84,7 @@ export type ChatMessage = {
     version_id?: string;
     version_number?: number;
   }[];
-  workflow?: { id: string; title: string };
+  skill?: { id: string; title: string };
   /** The playbook the user picked to run, shown as a pill. */
   playbook?: { id: string; title: string };
   /**

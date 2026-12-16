@@ -21,7 +21,7 @@ import {
   playbookFindingEdits,
   reviewWithPlaybook,
 } from "../playbooks/playbooks.service";
-import { getWorkflowDetail } from "../workflows/workflows.service";
+import { getSkillDetail } from "../skills/skills.service";
 import { loadRequestLink } from "./intake.channels";
 import {
   MAX_CLARIFY_ROUNDS,
@@ -44,8 +44,8 @@ import { resolveIntakeModel, type TriageModel } from "./intake.triage";
  * AI preprocessing of a request MikeGC recorded, when the assignment rule
  * that assigned it asks for it. MikeGC answers the request in a note and
  * marks up its Word documents with tracked changes, following the rule's
- * workflow or playbook if it names one. It runs as the owner or admin who
- * last saved the intake settings: their access opens the workflow or
+ * skill or playbook if it names one. It runs as the owner or admin who
+ * last saved the intake settings: their access opens the skill or
  * playbook, and the organization's keys are theirs. The tracked changes are
  * MikeGC's, and reviewers accept or reject them as with any others.
  */
@@ -58,7 +58,7 @@ const PROMPT_DOCUMENT_CHARS = 120_000;
 const NOTE_MAX = 20_000;
 const AUTHOR = "MikeGC";
 
-type PreprocessRef = { kind: "workflow" | "playbook"; id: string };
+type PreprocessRef = { kind: "skill" | "playbook"; id: string };
 
 const jobPayload = z.object({
   orgId: z.uuid(),
@@ -66,7 +66,7 @@ const jobPayload = z.object({
   /** The note MikeGC posts, named up front so a retry posts it once. */
   noteId: z.uuid(),
   with: z
-    .object({ kind: z.enum(["workflow", "playbook"]), id: z.string().min(1) })
+    .object({ kind: z.enum(["skill", "playbook"]), id: z.string().min(1) })
     .nullable(),
   /** The condition of the rule that matched, which the readiness check reads. */
   condition: z.string().nullable().default(null),
@@ -84,10 +84,10 @@ const jobPayload = z.object({
 type JobPayload = z.infer<typeof jobPayload>;
 
 /**
- * A rule's workflow or playbook as `userId` can open it, with what
- * preprocessing follows: a workflow's instructions, or a playbook, which is
- * run as a review. Null when they cannot open it, or a workflow is not an
- * assistant workflow.
+ * A rule's skill or playbook as `userId` can open it, with what
+ * preprocessing follows: a skill's instructions, or a playbook, which is
+ * run as a review. Null when they cannot open it, or a skill is not an
+ * assistant skill.
  */
 export async function openPreprocessRule(
   db: Db,
@@ -123,8 +123,8 @@ export async function openPreprocessRule(
       throw error;
     }
   }
-  const detail = await getWorkflowDetail(db, {
-    workflowId: ref.id,
+  const detail = await getSkillDetail(db, {
+    skillId: ref.id,
     userId,
     userEmail: undefined,
   });
@@ -135,12 +135,12 @@ export async function openPreprocessRule(
   };
   if (body.metadata?.type !== "assistant") return null;
   return {
-    name: body.metadata.title?.trim() || "Untitled workflow",
+    name: body.metadata.title?.trim() || "Untitled skill",
     instructions: body.skill_md ?? null,
   };
 }
 
-/** Each rule's workflow or playbook with its name, as `userId` sees it. */
+/** Each rule's skill or playbook with its name, as `userId` sees it. */
 export async function namePreprocessRules(
   db: Db,
   userId: string,
@@ -208,7 +208,7 @@ export async function queueIntakePreprocess(
 /** A request's preprocessing plan as the readiness check saved it on the request. */
 export const preprocessPlan = z.object({
   with: z
-    .object({ kind: z.enum(["workflow", "playbook"]), id: z.string().min(1) })
+    .object({ kind: z.enum(["skill", "playbook"]), id: z.string().min(1) })
     .nullable(),
   condition: z.string().nullable().default(null),
 });
@@ -282,12 +282,12 @@ async function notePosted(db: Db, noteId: string) {
   return !!data;
 }
 
-/** "AI preprocessing, following the workflow “NDA review”", when it has a name. */
+/** "AI preprocessing, following the skill “NDA review”", when it has a name. */
 function heading(ref: PreprocessRef | null, name: string | null) {
   if (!ref || !name) return "AI preprocessing";
   return ref.kind === "playbook"
     ? `AI preprocessing with the playbook “${name}”`
-    : `AI preprocessing, following the workflow “${name}”`;
+    : `AI preprocessing, following the skill “${name}”`;
 }
 
 type ReadDocument = OrgDocument & { text: string };
@@ -405,7 +405,7 @@ export function playbookContext(request: PreprocessRequest): string {
   return `${head}${description}${thread}`;
 }
 
-/** Answer the request and propose edits, following a workflow's instructions. */
+/** Answer the request and propose edits, following a skill's instructions. */
 async function answerRequest(args: {
   model: TriageModel;
   request: PreprocessRequest;
@@ -443,6 +443,7 @@ async function answerRequest(args: {
     maxTokens: 8_000,
     abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     apiKeys: args.model.apiKeys,
+    usage: { ...args.model.usage, surface: "intake_preprocess" },
   });
   const output = parseModelJson(raw);
   if (!output || typeof output.answer !== "string" || !output.answer.trim())
@@ -597,7 +598,7 @@ async function preprocess(
         ? `${title} didn't run: its model no longer has an API key. An owner or admin can choose another in Model Preferences, or add its key in Bring Your Own Keys.`
         : `${title} didn't run: no preprocessing model is chosen. An owner or admin can choose one in Model Preferences.`,
     );
-  // The readiness check: does the playbook or workflow have what it needs?
+  // The readiness check: does the playbook or skill have what it needs?
   // It asks only while MikeGC may (a thread, no lawyer yet, a round left);
   // with the rounds used up it still runs, so the note can say what is
   // still missing.
@@ -625,7 +626,7 @@ async function preprocess(
       documents: read.map((d) => ({ name: d.filename, text: d.text })),
       unread,
       condition: job.condition,
-      workflow: job.with?.kind === "workflow" && rule ? rule : null,
+      skill: job.with?.kind === "skill" && rule ? rule : null,
       playbook:
         job.with?.kind === "playbook" && rule?.playbook
           ? { name: rule.name, ...rule.playbook }

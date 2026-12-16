@@ -1,5 +1,5 @@
 import React from "react";
-import { ClipboardCheck, Loader2, Plus, Waypoints } from "lucide-react";
+import { BookOpen, Loader2, Plus, Waypoints } from "lucide-react";
 import { ComposerButton } from "../primitives/ComposerButton";
 import {
   Dropdown,
@@ -16,7 +16,7 @@ interface DocumentSourceMenuProps {
   uploading?: boolean;
   onLocalFiles: () => void;
   onWebFiles: () => void;
-  onWorkflows: () => void;
+  onSkills: () => void;
   onPlaybooks: () => void;
 }
 
@@ -26,7 +26,7 @@ export function DocumentSourceMenu({
   uploading = false,
   onLocalFiles,
   onWebFiles,
-  onWorkflows,
+  onSkills,
   onPlaybooks,
 }: DocumentSourceMenuProps): React.ReactElement {
   return (
@@ -74,12 +74,12 @@ export function DocumentSourceMenu({
           />
           Web files
         </DropdownItem>
-        <DropdownItem onSelect={onWorkflows}>
+        <DropdownItem onSelect={onSkills}>
           <Waypoints className="h-4 w-4 shrink-0 text-gray-500" />
-          Workflows
+          Skills
         </DropdownItem>
         <DropdownItem onSelect={onPlaybooks}>
-          <ClipboardCheck
+          <BookOpen
             aria-hidden="true"
             className="h-4 w-4 shrink-0 text-gray-500"
           />

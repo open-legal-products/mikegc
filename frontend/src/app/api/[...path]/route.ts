@@ -1,5 +1,10 @@
-import { BACKEND_REPORTING_OWNER } from "@mike/client";
+import {
+    BACKEND_REPORTING_OWNER,
+    GATEWAY_MISCONFIGURED_CODE,
+    GATEWAY_MISCONFIGURED_MESSAGE,
+} from "@mike/client";
 import { randomUUID } from "node:crypto";
+import { backendOrigin, backendOriginFailureCode } from "@/app/lib/backendOrigin";
 import { reportError } from "@/app/lib/errorReporting";
 import { diagnosticErrorTags, diagnosticRoute } from "@mike/client";
 import type { NextRequest } from "next/server";
@@ -13,19 +18,6 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-
-function backendOrigin() {
-    const configuredUrl = process.env.API_BASE_URL?.trim();
-    if (!configuredUrl && process.env.NODE_ENV === "production") {
-        throw new Error("API_BASE_URL is required at runtime.");
-    }
-
-    const backendUrl = new URL(configuredUrl || "http://localhost:3001");
-    if (!["http:", "https:"].includes(backendUrl.protocol)) {
-        throw new Error("API_BASE_URL must use http or https.");
-    }
-    return backendUrl.toString().replace(/\/$/, "");
-}
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
@@ -103,7 +95,12 @@ async function proxy(request: NextRequest, context: RouteContext) {
         // issue per cause, at warning level, at most once a minute.
         const unreachable =
             stage === "gateway-fetch" ? upstreamUnreachableCode(error) : null;
-        const status = unreachable ? 503 : 502;
+        // No usable API_BASE_URL is the operator's to fix too, and fails
+        // every request on every route until they do (MIKE-FRONTEND-6D, -96:
+        // it filed an error-level issue per route).
+        const misconfigured =
+            stage === "gateway-config" ? backendOriginFailureCode(error) : null;
+        const status = unreachable || misconfigured ? 503 : 502;
         const tags = {
             component: "api-gateway", stage,
             http_method: request.method,
@@ -111,9 +108,17 @@ async function proxy(request: NextRequest, context: RouteContext) {
             http_status: status,
             request_id: requestId,
         };
-        if (!unreachable) {
-            // Anything else (bad configuration, TLS, an unexpected throw)
-            // is a fault worth an error-level issue of its own.
+        if (misconfigured) {
+            if (upstreamReportWindow.allow(`gateway-config:${misconfigured}`)) {
+                reportError(error, {
+                    level: "warning",
+                    fingerprint: [UPSTREAM_UNAVAILABLE_FINGERPRINT],
+                    tags: { ...tags, failure_code: misconfigured },
+                });
+            }
+        } else if (!unreachable) {
+            // Anything else (TLS, an unexpected throw) is a fault worth an
+            // error-level issue of its own.
             reportError(error, { tags });
         } else if (upstreamReportWindow.allow(unreachable)) {
             reportError(error, {
@@ -131,9 +136,12 @@ async function proxy(request: NextRequest, context: RouteContext) {
         console.error("[api-gateway] upstream request failed", error, { requestId, stage });
         return Response.json(
             {
-                detail: "The API is temporarily unavailable.",
+                detail: misconfigured
+                    ? GATEWAY_MISCONFIGURED_MESSAGE
+                    : "The API is temporarily unavailable.",
                 reporting_owner: BACKEND_REPORTING_OWNER,
                 ...(unreachable ? { code: "upstream_unavailable" } : {}),
+                ...(misconfigured ? { code: GATEWAY_MISCONFIGURED_CODE } : {}),
                 request_id: requestId,
             },
             {

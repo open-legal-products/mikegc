@@ -12,7 +12,12 @@
  * framework-free and must not import from an application (`frontend/src/app/` or `word-addin/src/`).
  */
 
-export const SUPPORT_EMAIL = "will@mikeoss.com";
+import {
+    GATEWAY_MISCONFIGURED_CODE,
+    GATEWAY_MISCONFIGURED_MESSAGE,
+} from "./reportedUpstream";
+
+export const SUPPORT_EMAIL = "support@mikeoss.com";
 
 export type UserErrorKind =
     | "offline"
@@ -189,6 +194,9 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     email_address_invalid: "validation",
     upload_incomplete: "validation",
     missing_api_key: "validation",
+    // The provider refused an account the user or their organization owns
+    // (out of credits, a model or plan it lacks); only they can fix it.
+    provider_account_refused: "validation",
     model_unavailable: "validation",
     model_required: "validation",
     // Identity
@@ -205,10 +213,15 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     memory_revision_conflict: "conflict",
     upload_target_busy: "conflict",
     access_inherited: "conflict",
+    setup_complete: "conflict",
+    signup_email_not_configured: "forbidden",
+    disposable_email: "validation",
     ask_inputs_stale: "conflict",
     // Ours, not theirs
     internal_error: "server",
     upstream_unavailable: "unavailable",
+    // The gateway's API_BASE_URL is unset or unusable; waiting changes nothing.
+    gateway_misconfigured: "server",
 };
 
 type ErrorLike = {
@@ -363,6 +376,10 @@ export function describeError(
         message = options.codeMessages[code];
     }
 
+    if (!message && code === GATEWAY_MISCONFIGURED_CODE) {
+        message = GATEWAY_MISCONFIGURED_MESSAGE;
+    }
+
     if (!message) {
         message =
             kind === "unknown" && options.fallback
@@ -370,7 +387,9 @@ export function describeError(
                 : KIND_MESSAGES[kind];
     }
 
-    let retryable = RETRYABLE.has(kind);
+    // A gateway with no usable API_BASE_URL answers the same until an
+    // administrator sets it and restarts the server.
+    let retryable = RETRYABLE.has(kind) && code !== GATEWAY_MISCONFIGURED_CODE;
     if (like?.userVisible === true && typeof like.retryable === "boolean") {
         retryable = like.retryable;
     }

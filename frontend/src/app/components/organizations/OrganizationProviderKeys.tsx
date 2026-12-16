@@ -12,6 +12,7 @@ import {
   ModelProviderIcon,
   type ModelApiKeyField,
 } from "@/app/components/settings/modelProviders";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { useWorkspace } from "@/app/contexts/WorkspaceContext";
 import { routerSelectionsFromLists } from "@/app/hooks/useModelRouterSelections";
 import {
@@ -25,6 +26,7 @@ import {
   type ApiKeySettings,
   type OrgApiKeySettings,
 } from "@/app/lib/mikeApi";
+import { isProviderOffered } from "@/app/lib/offeredProviders";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import type { RouterSlug } from "@mike/client";
 import { PillButtonUI, ToggleSwitchUI } from "@mike/ui";
@@ -33,7 +35,7 @@ import { PillButtonUI, ToggleSwitchUI } from "@mike/ui";
 // models each may run. A member's own keys never stand in where it has none.
 // These are the sections of the Organization page, which is its owners' and
 // admins' alone; they manage it with the same cards and the same key dialog
-// as a person's Bring Your Own Keys page.
+// as a person's API Keys page.
 //
 // `can_manage` is the server's word on the caller. Somebody demoted while
 // the page was open is shown what is set up and offered nothing to change.
@@ -53,6 +55,7 @@ export function OrganizationProviderKeys({
   orgName: string;
 }) {
   const { refreshOrgApiKeys } = useWorkspace();
+  const { offeredProviders } = useUserProfile();
   const [settings, setSettings] = useState<OrgApiKeySettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ApiKeyProvider | null>(null);
@@ -207,10 +210,18 @@ export function OrganizationProviderKeys({
       </div>
     );
 
-  const savedFields = MODEL_API_KEY_FIELDS.filter(
+  // The backend's own list once loaded; until then the profile's, so the
+  // placeholder cards are the ones that will stay.
+  const fields = MODEL_API_KEY_FIELDS.filter((field) =>
+    isProviderOffered(
+      field.provider,
+      settings ? (settings.keys.providers ?? null) : offeredProviders,
+    ),
+  );
+  const savedFields = fields.filter(
     (field) => !loading && hasOrgKey(field.provider),
   );
-  const availableFields = MODEL_API_KEY_FIELDS.filter(
+  const availableFields = fields.filter(
     (field) => loading || !hasOrgKey(field.provider),
   );
 
@@ -224,10 +235,6 @@ export function OrganizationProviderKeys({
           <SettingsHeading id="org-providers-saved">
             Organization Providers
           </SettingsHeading>
-          <SettingsDescription>
-            Members&rsquo; own keys are never used for work in this
-            organization.
-          </SettingsDescription>
           {loading ? (
             <span className="block h-5 w-56 max-w-full animate-pulse rounded bg-gray-200" />
           ) : savedFields.length === 0 ? (

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LoginPage from "./page";
 import { AuthApiError } from "@/app/lib/authApi";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 
 const {
     login,
@@ -46,6 +47,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
 }));
 
 vi.mock("@/app/contexts/AuthContext", () => ({
+    SESSION_TOAST_KEY: "auth-session",
     useAuth: () => ({
         isAuthenticated: false,
         authLoading: false,
@@ -59,8 +61,25 @@ vi.mock("@/app/components/site-logo", () => ({
     SiteLogo: () => <div>Mike</div>,
 }));
 
+const signInOptions = vi.hoisted(() => ({
+    current: {
+        options: { google: true, sso: true, setupRequired: false, signup: true },
+        loaded: true,
+        providersKnown: true,
+    },
+}));
+
+vi.mock("@/app/hooks/useSignInOptions", () => ({
+    useSignInOptions: () => signInOptions.current,
+}));
+
 describe("LoginPage", () => {
     beforeEach(() => {
+        signInOptions.current = {
+            options: { google: true, sso: true, setupRequired: false, signup: true },
+            loaded: true,
+            providersKnown: true,
+        };
         authState.error = null;
         retrySession.mockReset();
         login.mockReset();
@@ -171,6 +190,52 @@ describe("LoginPage", () => {
                 Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
     });
+    it("offers only the providers the deployment has configured", () => {
+        signInOptions.current = {
+            options: { google: false, sso: false, setupRequired: false, signup: true },
+            loaded: true,
+            providersKnown: true,
+        };
+        render(<LoginPage />);
+        expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Continue with SSO" })).toBeNull();
+    });
+
+    it("shows no provider buttons until the deployment has said which it offers", () => {
+        signInOptions.current = {
+            options: { google: true, sso: true, setupRequired: false, signup: true },
+            loaded: false,
+            providersKnown: false,
+        };
+        render(<LoginPage />);
+        expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Continue with SSO" })).toBeNull();
+    });
+
+    it("draws the hinted provider buttons before the deployment's own answer arrives", () => {
+        // The server rendered the page with a provider hint: the buttons
+        // are in the first paint, so the card does not grow afterwards.
+        signInOptions.current = {
+            options: { google: true, sso: false, setupRequired: false, signup: true },
+            loaded: false,
+            providersKnown: true,
+        };
+        render(<LoginPage />);
+        expect(screen.getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Continue with SSO" })).toBeNull();
+    });
+
+    it("sends the first visitor of a new deployment to setup", () => {
+        signInOptions.current = {
+            options: { google: false, sso: false, setupRequired: true, signup: true },
+            loaded: true,
+            providersKnown: true,
+        };
+        render(<LoginPage />);
+        expect(replace).toHaveBeenCalledWith("/setup");
+    });
+
     it("hides the guest button outside the Mac desktop shell", async () => {
         // window.mikeDesktop only exists inside the Electron shell, and only
         // its local ("everything on this Mac") mode answers with credentials.
@@ -279,6 +344,13 @@ it("retries a failed session refresh without submitting the empty login form", a
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retrySession).toHaveBeenCalledTimes(2);
     expect(login).not.toHaveBeenCalled();
+});
+
+it("does not offer Retry when the server has no usable API_BASE_URL", () => {
+    authState.error = GATEWAY_MISCONFIGURED_MESSAGE;
+    render(<LoginPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent(GATEWAY_MISCONFIGURED_MESSAGE);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 });
 
 it("shows the session warning as a popup that can be dismissed", async () => {

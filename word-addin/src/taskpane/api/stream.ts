@@ -231,9 +231,9 @@ export async function streamAssistant(
       role: string;
       content: string;
       files?: { filename: string; document_id?: string }[];
-      // Workflow runs travel as a reference — the backend resolves the body
-      // server-side (inside the <workflow-instructions> fence), same as the web.
-      workflow?: { id: string; title: string };
+      // Skill runs travel as a reference — the backend resolves the body
+      // server-side (inside the <skill-instructions> fence), same as the web.
+      skill?: { id: string; title: string };
       // A playbook travels the same way; the engine tells the model to run it.
       playbook?: { id: string; title: string };
     }[];
@@ -244,6 +244,8 @@ export async function streamAssistant(
     wordDocumentId: string;
     documentName: string;
     wordChatStorage: "cloud" | "local";
+    /** "personal" or an organization id; an organization is sent as org_id. */
+    workspace?: string;
     editApplyMode?: "direct" | "approval";
     signal?: AbortSignal;
   },
@@ -258,6 +260,7 @@ export async function streamAssistant(
     document_id: params.wordDocumentId,
     document_name: params.documentName,
     storage: params.wordChatStorage,
+    workspace: params.workspace,
     edit_apply_mode: params.editApplyMode ?? "approval",
     // Capability is advertised by the code that can actually honour it, so
     // the flag can never drift from the implementation.

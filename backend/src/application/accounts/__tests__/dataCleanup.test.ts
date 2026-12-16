@@ -35,11 +35,19 @@ type Row = Record<string, unknown>;
  * assert on exactly which rows survived a cleanup call. Supports the chains
  * userDataCleanup uses (select/delete/update + eq/in/not/order/filter-cs, and
  * the gt + order keyset paging of lib/batchedQuery) and can
- * inject a delete error per table to exercise error propagation.
+ * inject a delete error per table to exercise error propagation. `maxRows`
+ * caps every select the way PostgREST's max_rows does: silently, no error.
+ * `maxInIds` fails a request whose `.in()` list is longer, as the gateway
+ * refuses an over-long URL; `selectErrors` fails every select of a table.
  */
 function makeDb(
     initialTables: Record<string, Row[]>,
-    options: { deleteErrors?: Record<string, string> } = {},
+    options: {
+        deleteErrors?: Record<string, string>;
+        selectErrors?: Record<string, string>;
+        maxRows?: number;
+        maxInIds?: number;
+    } = {},
 ) {
     const tables: Record<string, Row[]> = {};
     for (const [name, rows] of Object.entries(initialTables)) {
@@ -220,6 +228,8 @@ function makeDb(
             let predicate: (row: Row) => boolean = () => true;
             let mode: "select" | "delete" | "update" = "select";
             let patch: Row = {};
+            let limitCount = Infinity;
+            let uriTooLong = false;
             const orders: Array<[string, boolean]> = [];
             const narrow = (next: (row: Row) => boolean) => {
                 const prev = predicate;
@@ -251,12 +261,16 @@ function makeDb(
                     narrow((row) => (row[column] as never) > value);
                     return query;
                 },
-                limit: () => query,
+                limit: (count: number) => {
+                    limitCount = count;
+                    return query;
+                },
                 order: (column: string, options?: { ascending?: boolean }) => {
                     orders.push([column, options?.ascending !== false]);
                     return query;
                 },
                 in: (column: string, values: unknown[]) => {
+                    if (options.maxInIds && values.length > options.maxInIds) uriTooLong = true;
                     narrow((row) => values.includes(row[column]));
                     return query;
                 },
@@ -289,7 +303,14 @@ function makeDb(
                     reject?: (reason: unknown) => unknown,
                 ) => {
                     let result: { data: Row[] | null; error: unknown };
-                    if (mode === "delete") {
+                    if (uriTooLong) {
+                        result = { data: null, error: { message: "414 Request-URI Too Large" } };
+                    } else if (mode === "select" && options.selectErrors?.[table]) {
+                        result = {
+                            data: null,
+                            error: { message: options.selectErrors[table], code: "XX000" },
+                        };
+                    } else if (mode === "delete") {
                         const message = options.deleteErrors?.[table];
                         if (message) {
                             result = { data: null, error: { message } };
@@ -319,7 +340,10 @@ function makeDb(
                             }
                             return 0;
                         });
-                        result = { data: rows, error: null };
+                        result = {
+                            data: rows.slice(0, Math.min(limitCount, options.maxRows ?? Infinity)),
+                            error: null,
+                        };
                     }
                     return Promise.resolve(result).then(resolve, reject);
                 },
@@ -369,6 +393,15 @@ describe("deleteAllUserChats", () => {
                 { id: "wd1", user_id: "u1" },
                 { id: "wd2", user_id: "u2" },
             ],
+            word_chats: [
+                { id: "w-personal", user_id: "u1", word_document_id: "wd1", org_id: null },
+                { id: "w-firm", user_id: "u1", word_document_id: "wd1", org_id: "o1" },
+                { id: "w-colleague", user_id: "u2", word_document_id: "wd2", org_id: null },
+            ],
+            word_chat_messages: [
+                { id: "wm-personal", chat_id: "w-personal" },
+                { id: "wm-firm", chat_id: "w-firm" },
+            ],
         });
 
     it("deletes only the user's Personal assistant, Word, and tabular chats", async () => {
@@ -380,7 +413,10 @@ describe("deleteAllUserChats", () => {
             "tc-other-firm",
             "tc-colleague",
         ]);
-        expect(ids(tables.word_documents)).toEqual(["wd2"]);
+        expect(ids(tables.word_chats)).toEqual(["w-firm", "w-colleague"]);
+        expect(ids(tables.word_chat_messages)).toEqual(["wm-firm"]);
+        // One document can hold chats in several workspaces.
+        expect(ids(tables.word_documents)).toEqual(["wd1", "wd2"]);
     });
 
     it("deletes only the user's chats in the organization named", async () => {
@@ -396,7 +432,8 @@ describe("deleteAllUserChats", () => {
             "tc-other-firm",
             "tc-colleague",
         ]);
-        // The Word add-in works in Personal only.
+        expect(ids(tables.word_chats)).toEqual(["w-personal", "w-colleague"]);
+        expect(ids(tables.word_chat_messages)).toEqual(["wm-personal"]);
         expect(ids(tables.word_documents)).toEqual(["wd1", "wd2"]);
         // The reviews themselves stay.
         expect(tables.tabular_reviews).toHaveLength(3);
@@ -697,11 +734,11 @@ describe("deleteUserAccountData", () => {
                 { id: "contributed", user_id: "u1", project_id: "p-other", parent_folder_id: null },
                 { id: "nested", user_id: "u2", project_id: "p-other", parent_folder_id: "contributed" },
             ],
-            hidden_workflows: [{ id: "h1", user_id: "u1" }],
-            workflow_open_source_submissions: [
+            hidden_skills: [{ id: "h1", user_id: "u1" }],
+            skill_open_source_submissions: [
                 { id: "s1", submitted_by_user_id: "u1" },
             ],
-            workflow_shares: [
+            skill_shares: [
                 { id: "ws-by", shared_by_user_id: "u1", shared_with_email: "x@y.z" },
                 {
                     id: "ws-to",
@@ -714,7 +751,7 @@ describe("deleteUserAccountData", () => {
                     shared_with_email: "keep@example.com",
                 },
             ],
-            workflows: [
+            skills: [
                 { id: "w1", user_id: "u1" },
                 { id: "w-other", user_id: "u2" },
             ],
@@ -767,9 +804,9 @@ describe("deleteUserAccountData", () => {
             { id: "contributed", user_id: null, project_id: "p-other", parent_folder_id: null },
             { id: "nested", user_id: "u2", project_id: "p-other", parent_folder_id: "contributed" },
         ]);
-        expect(tables.hidden_workflows).toEqual([]);
-        expect(tables.workflow_open_source_submissions).toEqual([]);
-        expect(ids(tables.workflows)).toEqual(["w-other"]);
+        expect(tables.hidden_skills).toEqual([]);
+        expect(tables.skill_open_source_submissions).toEqual([]);
+        expect(ids(tables.skills)).toEqual(["w-other"]);
 
         // Audit rows carry PII (email, titles, prompt excerpts) and must be
         // purged on account deletion — only the other user's row survives.
@@ -793,7 +830,7 @@ describe("deleteUserAccountData", () => {
         ]);
 
         // Shares by the user and shares to the user's email are both removed.
-        expect(ids(tables.workflow_shares)).toEqual(["ws-keep"]);
+        expect(ids(tables.skill_shares)).toEqual(["ws-keep"]);
 
         // The user's project access grants are revoked and other
         // collaborators' grants are preserved.
@@ -901,7 +938,7 @@ describe("deleteUserAccountData", () => {
         expect(ids(tables.projects)).toEqual(["p-other"]);
     });
 
-    it("treats document/workflow prefix cleanup as best-effort", async () => {
+    it("treats document/skill prefix cleanup as best-effort", async () => {
         const { db, tables } = fixture();
         // Orphan sweep failing is tolerable: version-linked files were
         // already deleted (throwing) via the document_versions walk.
@@ -985,10 +1022,10 @@ describe("deleteUserAccountData", () => {
         expect(
             tables.tabular_review_access_grants.map((row) => row.id),
         ).toEqual(["rg-u1", "rg-keep"]);
-        expect(ids(tables.workflow_shares)).toEqual(["ws-to", "ws-keep"]);
+        expect(ids(tables.skill_shares)).toEqual(["ws-to", "ws-keep"]);
         // ...but the user's own data is still deleted.
         expect(ids(tables.documents)).toEqual(["d-other"]);
-        expect(tables.workflows.map((row) => row.id)).toEqual(["w-other"]);
+        expect(tables.skills.map((row) => row.id)).toEqual(["w-other"]);
     });
 });
 
@@ -1013,12 +1050,12 @@ describe("deleteUserAccountData organization retention", () => {
                 { id: "d-loose-org", user_id: "u1", project_id: null, org_id: "org-1" },
                 { id: "d-personal", user_id: "u1", project_id: "p-personal", org_id: null },
                 { id: "d-loose-personal", user_id: "u1", project_id: null, org_id: null },
-                // Workflow assets are documents rows since 20260901_03 —
+                // Skill assets are documents rows since 20260901_03 —
                 // deliberately with no org_id of their own, the shape legacy
-                // migrated assets have: only workflow_id ties them to the
+                // migrated assets have: only skill_id ties them to the
                 // tenant.
-                { id: "wa-org", user_id: "u1", project_id: null, org_id: null, workflow_id: "w-org" },
-                { id: "wa-personal", user_id: "u1", project_id: null, org_id: null, workflow_id: "w-personal" },
+                { id: "wa-org", user_id: "u1", project_id: null, org_id: null, skill_id: "w-org" },
+                { id: "wa-personal", user_id: "u1", project_id: null, org_id: null, skill_id: "w-personal" },
             ],
             document_versions: [
                 {
@@ -1063,7 +1100,7 @@ describe("deleteUserAccountData organization retention", () => {
                 { id: "rc-org", user_id: "u1", review_id: "r-org" },
                 { id: "rc-personal", user_id: "u1", review_id: "r-personal" },
             ],
-            workflows: [
+            skills: [
                 { id: "w-org", user_id: "u1", org_id: "org-1" },
                 { id: "w-personal", user_id: "u1", org_id: null },
             ],
@@ -1106,15 +1143,15 @@ describe("deleteUserAccountData organization retention", () => {
         expect(row(tables.documents, "d-loose-org")?.user_id).toBeNull();
     });
 
-    it("keeps org workflows and the asset documents they depend on", async () => {
-        // documents.workflow_id cascades from workflows, so a surviving org
-        // workflow whose assets were deleted with their uploader would still
+    it("keeps org skills and the asset documents they depend on", async () => {
+        // documents.skill_id cascades from skills, so a surviving org
+        // skill whose assets were deleted with their uploader would still
         // be there and no longer work. The asset carries no org_id of its
-        // own (the migrated legacy shape) — the workflow's org is the claim.
+        // own (the migrated legacy shape) — the skill's org is the claim.
         const { db, tables } = fixture();
         await deleteUserAccountData(db, "u1", null);
 
-        expect(row(tables.workflows, "w-org")?.user_id).toBeNull();
+        expect(row(tables.skills, "w-org")?.user_id).toBeNull();
         expect(row(tables.documents, "wa-org")?.user_id).toBeNull();
     });
 
@@ -1136,7 +1173,7 @@ describe("deleteUserAccountData organization retention", () => {
         expect(row(tables.project_subfolders, "f-personal")).toBeUndefined();
         expect(row(tables.tabular_reviews, "r-personal")).toBeUndefined();
         expect(row(tables.tabular_review_chats, "rc-personal")).toBeUndefined();
-        expect(row(tables.workflows, "w-personal")).toBeUndefined();
+        expect(row(tables.skills, "w-personal")).toBeUndefined();
         expect(row(tables.documents, "wa-personal")).toBeUndefined();
     });
 
@@ -1208,7 +1245,7 @@ describe("deleteUserAccountData organization retention", () => {
         const { db } = fixture();
         // Prefix-exact on purpose: main's export-artifact cleanup sweeps
         // exports/u1/ too, and a mock that answers every prefix with the
-        // workflow files would hand them to that sweep as its own.
+        // skill files would hand them to that sweep as its own.
         listFilesMock.mockImplementation(async (prefix: string) => {
             if (prefix === "documents/u1/")
                 return [
@@ -1238,5 +1275,133 @@ describe("deleteUserAccountData organization retention", () => {
             "workflow-references/u1/w-personal/wr-personal/def.pdf",
         );
         expect(deleted).toContain("documents/u1/interrupted-upload.bin");
+    });
+});
+
+// ---------------------------------------------------------------------------
+// More rows than PostgREST returns from one select
+// ---------------------------------------------------------------------------
+
+describe("cleanup past PostgREST's max_rows", () => {
+    // supabase/config.toml caps a response at 1000 rows without an error. Ids
+    // sort in key order, so the rows past the cap are the ones a single
+    // select used to miss.
+    const MAX_ROWS = 1000;
+    const many = (prefix: string, count: number, row: Row) =>
+        Array.from({ length: count }, (_, i) => ({
+            id: `${prefix}-${String(i).padStart(4, "0")}`,
+            ...row,
+        }));
+
+    it("deletes every tabular review in the workspace, not the first 1000", async () => {
+        const { db, tables } = makeDb(
+            { tabular_reviews: many("r", 1201, { user_id: "u1", org_id: null }) },
+            { maxRows: MAX_ROWS },
+        );
+        await expect(deleteAllUserTabularReviews(db, "u1", null)).resolves.toBe(1201);
+        expect(tables.tabular_reviews).toEqual([]);
+    });
+
+    it("deletes every project the user created, not the first 1000", async () => {
+        const { db, tables } = makeDb(
+            { projects: many("p", 1201, { user_id: "u1", org_id: null }) },
+            { maxRows: MAX_ROWS },
+        );
+        await deleteUserProjects(db, "u1", null);
+        expect(tables.projects).toEqual([]);
+    });
+
+    it("keeps the cause of a failed paged read", async () => {
+        const { db } = makeDb(
+            { tabular_reviews: [{ id: "r1", user_id: "u1", org_id: null }] },
+            { selectErrors: { tabular_reviews: "connection reset" } },
+        );
+        const failure = await deleteAllUserTabularReviews(db, "u1", null).catch(
+            (error: unknown) => error,
+        );
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe(
+            "Failed to load tabular reviews: connection reset",
+        );
+        expect((failure as Error).cause).toBeDefined();
+    });
+
+    it("keeps the content of many org projects without an over-long request", async () => {
+        // About 208 project ids already pass the gateway's URL limit; every
+        // id list goes out in batches of 50.
+        const projects = many("p", 120, { user_id: "u2", org_id: "org-1" });
+        const { db, tables } = makeDb(
+            {
+                projects,
+                documents: projects.map((project) => ({
+                    id: `d-${project.id}`,
+                    user_id: "u1",
+                    project_id: project.id,
+                    org_id: "org-1",
+                })),
+            },
+            { maxInIds: 50 },
+        );
+        await deleteUserAccountData(db, "u1", null);
+        expect(tables.documents).toHaveLength(120);
+        expect(tables.documents.every((row) => row.user_id === null)).toBe(true);
+    });
+
+    it("deletes every review chat in the workspace, not the first 1000", async () => {
+        const { db, tables } = makeDb(
+            {
+                tabular_reviews: [{ id: "r1", user_id: "u2", org_id: null }],
+                tabular_review_chats: many("rc", 1201, { user_id: "u1", review_id: "r1" }),
+            },
+            { maxRows: MAX_ROWS },
+        );
+        await deleteAllUserChats(db, "u1", null);
+        expect(tables.tabular_review_chats).toEqual([]);
+    });
+
+    it("keeps content in an organization project found past the first 1000 rows", async () => {
+        // 1000 personal chats come first in key order; the chat in a
+        // colleague's org project is row 1001. Missing it meant the project
+        // was not recognised as holding the leaver's content, and the
+        // by-user chat delete then took the firm's chat with the account.
+        const { db, tables } = makeDb(
+            {
+                projects: [
+                    { id: "p-personal", user_id: "u1", org_id: null },
+                    { id: "p-colleague", user_id: "u2", org_id: "org-1" },
+                ],
+                chats: [
+                    ...many("ch", 1000, { user_id: "u1", project_id: "p-personal" }),
+                    { id: "zz-colleague", user_id: "u1", project_id: "p-colleague" },
+                ],
+            },
+            { maxRows: MAX_ROWS },
+        );
+        await deleteUserAccountData(db, "u1", null);
+
+        expect(tables.chats).toEqual([
+            { id: "zz-colleague", user_id: null, project_id: "p-colleague" },
+        ]);
+    });
+
+    it("keeps a review chat on a surviving org review found past the first 1000 rows", async () => {
+        const { db, tables } = makeDb(
+            {
+                tabular_reviews: [
+                    { id: "r-personal", user_id: "u1", org_id: null },
+                    { id: "r-org", user_id: "u1", org_id: "org-1" },
+                ],
+                tabular_review_chats: [
+                    ...many("rc", 1000, { user_id: "u1", review_id: "r-personal" }),
+                    { id: "zz-org", user_id: "u1", review_id: "r-org" },
+                ],
+            },
+            { maxRows: MAX_ROWS },
+        );
+        await deleteUserAccountData(db, "u1", null);
+
+        expect(tables.tabular_review_chats).toEqual([
+            { id: "zz-org", user_id: null, review_id: "r-org" },
+        ]);
     });
 });

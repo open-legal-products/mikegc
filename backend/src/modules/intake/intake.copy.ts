@@ -28,7 +28,7 @@ type SourceDocument = {
   user_id: string | null;
   project_id: string | null;
   org_id: string | null;
-  workflow_id: string | null;
+  skill_id: string | null;
   status: string | null;
   current_version_id: string | null;
 };
@@ -64,7 +64,7 @@ export async function copyIntakeDocuments(
   const { data, error } = await db
     .from("documents")
     .select(
-      "id, user_id, project_id, org_id, workflow_id, status, current_version_id",
+      "id, user_id, project_id, org_id, skill_id, status, current_version_id",
     )
     .in("id", ids);
   if (error) return internalFailure(error);

@@ -23,7 +23,6 @@ import {
     updateMcpConnector,
 } from "@/app/lib/mikeApi";
 import type { GoogleWorkspaceStatus } from "@mike/contracts";
-import { needsMfaVerification } from "@/app/components/popups/MfaVerificationPopup";
 
 // Replace only the network functions the OAuth popup flow drives; keep the real
 // MikeApiError / isMfaRequiredError so `instanceof` checks in the page behave.
@@ -111,7 +110,7 @@ vi.mock("@/app/components/settings/CourtListenerConnector", () => ({
     },
 }));
 
-// MFA gate off, and render nothing for the popup itself.
+// Render nothing for the popup the key field carries.
 vi.mock("@/app/components/popups/MfaVerificationPopup", () => ({
     MfaVerificationPopup: () => null,
     needsMfaVerification: vi.fn(),
@@ -188,7 +187,6 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(createMcpConnector).mockResolvedValue({
             connector: makeSummary(),
@@ -479,7 +477,6 @@ describe("ConnectorsPage operator setup guidance", () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(startMcpConnectorOAuth).mockResolvedValue({
             authorizationUrl: null,
@@ -555,7 +552,6 @@ describe("ConnectorsPage suggested connectors", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useRealTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(startMcpConnectorOAuth).mockResolvedValue({
             authorizationUrl: null,
@@ -571,6 +567,62 @@ describe("ConnectorsPage suggested connectors", () => {
 
     afterEach(() => {
         cleanup();
+    });
+
+    it("adds Legal Data Hunter through Discover and the existing OAuth flow", async () => {
+        const connector = makeSummary({
+            id: "ldh-1",
+            name: "Legal Data Hunter",
+            serverUrl: "https://legaldatahunter.com/mcp",
+            authType: "oauth",
+        });
+        vi.mocked(createMcpConnector).mockResolvedValue({ connector, oauthRequired: true });
+        vi.mocked(refreshMcpConnectorTools).mockResolvedValue({ ...connector, oauthConnected: true });
+        vi.mocked(getMcpConnector).mockResolvedValue({ ...connector, oauthConnected: true });
+
+        render(<ConnectorsPage />);
+        await act(async () => { await flushMicrotasks(); });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Add Legal Data Hunter connector" }));
+            await flushMicrotasks();
+        });
+
+        expect(createMcpConnector).toHaveBeenCalledWith(
+            {
+                name: "Legal Data Hunter",
+                serverUrl: "https://legaldatahunter.com/mcp",
+                bearerToken: null,
+            },
+            "personal",
+        );
+        expect(startMcpConnectorOAuth).toHaveBeenCalledWith("ldh-1");
+        expect(refreshMcpConnectorTools).toHaveBeenCalledWith("ldh-1");
+        expect(screen.queryByRole("button", { name: "Add Legal Data Hunter connector" })).toBeNull();
+        expect(screen.getByRole("switch", { name: "Legal Data Hunter connector" })).toBeInTheDocument();
+        expect(screen.queryByText("New Custom Connector")).toBeNull();
+        expect(screen.getByRole("region", { name: "Legal Data Hunter connector" }).querySelector(".lucide-scale")).not.toBeNull();
+
+        await act(async () => {
+            fireEvent.click(screen.getByText("Legal Data Hunter"));
+            await flushMicrotasks();
+        });
+        expect(getMcpConnector).toHaveBeenCalledWith("ldh-1");
+        const dialog = screen.getByRole("dialog");
+        expect(within(dialog).getByRole("switch", { name: "Read-only" })).toBeInTheDocument();
+        expect(within(dialog).getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+        expect(within(dialog).queryByRole("button", { name: "Details" })).toBeNull();
+    });
+
+    it("recognizes an existing Legal Data Hunter connector without reprovisioning it", async () => {
+        vi.mocked(listMcpConnectors).mockResolvedValue([
+            makeSummary({ name: "My legal research", serverUrl: "https://legaldatahunter.com/mcp/" }),
+        ]);
+        render(<ConnectorsPage />);
+        await act(async () => { await flushMicrotasks(); });
+        expect(screen.queryByRole("button", { name: "Add Legal Data Hunter connector" })).toBeNull();
+        expect(screen.getByRole("switch", { name: "My legal research connector" })).toBeInTheDocument();
+        expect(createMcpConnector).not.toHaveBeenCalled();
+        expect(startMcpConnectorOAuth).not.toHaveBeenCalled();
     });
 
     it("adds the Notion preset with one click", async () => {
@@ -765,7 +817,6 @@ describe("ConnectorsPage details autosave", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([makeSummary()]);
         vi.mocked(getMcpConnector).mockResolvedValue(makeSummary());
         vi.mocked(refreshMcpConnectorTools).mockResolvedValue(makeSummary());
@@ -941,7 +992,6 @@ describe("Google Drive connection lifecycle", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleDriveStatus).mockResolvedValue(ready);
         vi.mocked(startGoogleDriveOAuth).mockResolvedValue({
@@ -1223,7 +1273,6 @@ describe("Connector write approval settings", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleWorkspaceStatus).mockImplementation(async (provider) =>
             provider === "gmail"
@@ -1379,7 +1428,6 @@ describe("Connector read-only mode", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleDriveStatus).mockResolvedValue({ ...status, connected: false });
         vi.mocked(getGoogleWorkspaceStatus).mockResolvedValue({ ...status, connected: false });
@@ -1538,7 +1586,6 @@ describe("Google services the operator switched off", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleDriveStatus).mockResolvedValue(driveStatus);
     });
@@ -1625,12 +1672,10 @@ describe("ConnectorsPage CourtListener", () => {
         render(<ConnectorsPage />);
         await act(flushMicrotasks);
         expect(discover().queryByRole("button", { name: "Add CourtListener connector" })).toBeNull();
-        // A connector write, so it passes the MFA gate first.
         await act(async () => {
             fireEvent.click(installed().getByRole("switch", { name: "CourtListener connector" }));
             await flushMicrotasks();
         });
-        expect(needsMfaVerification).toHaveBeenCalled();
         expect(courtListener.setEnabled).toHaveBeenCalledWith(false);
         fireEvent.click(installed().getByRole("button", { name: "Manage CourtListener" }));
         expect(screen.getByRole("dialog", { name: "CourtListener token" })).toBeTruthy();
@@ -1694,7 +1739,6 @@ describe("ConnectorsPage workspaces", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useRealTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleWorkspaceStatus).mockResolvedValue({
             configured: true, available: true, schemaReady: true, connected: false,
@@ -1711,33 +1755,21 @@ describe("ConnectorsPage workspaces", () => {
 
     const installed = () => within(screen.getByRole("region", { name: "Installed" }));
 
-    it("says nothing about workspaces to someone who has only Personal", async () => {
-        render(<ConnectorsPage />);
-        await act(flushMicrotasks);
-
-        expect(screen.queryByText(/Each workspace has its own connectors/)).toBeNull();
-    });
-
-    it("says which workspace the installed connectors are saved for", async () => {
-        workspaceState.organizations = [{ id: "org-1", name: "Acme LLP" }];
+    // Settings lists Connectors under Workspace, which says the connectors
+    // are the workspace's own; the page does not repeat it.
+    it("says nothing about workspaces, with one workspace or several", async () => {
         const { unmount } = render(<ConnectorsPage />);
         await act(flushMicrotasks);
-        expect(
-            installed().getByText(
-                "Saved for Personal. Each workspace has its own connectors.",
-            ),
-        ).toBeInTheDocument();
+        expect(screen.queryByText(/workspace/i)).toBeNull();
         unmount();
 
+        workspaceState.organizations = [{ id: "org-1", name: "Acme LLP" }];
         workspaceState.workspaceId = "org-1";
         workspaceState.activeOrganization = { id: "org-1", name: "Acme LLP" };
         render(<ConnectorsPage />);
         await act(flushMicrotasks);
-        expect(
-            installed().getByText(
-                "Saved for Acme LLP. Each workspace has its own connectors.",
-            ),
-        ).toBeInTheDocument();
+        expect(screen.queryByText(/workspace/i)).toBeNull();
+        expect(screen.queryByText(/Saved for/)).toBeNull();
     });
 
     it("reads and adds connectors in the active organization's workspace", async () => {

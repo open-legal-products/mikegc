@@ -6,6 +6,7 @@ import quickActionsIcon from "../../../../public/icons/features/quick-actions.sv
 import { MoreHorizontal } from "lucide-react";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { useWorkspacePreferences } from "@/app/hooks/useWorkspacePreferences";
 import { MikeIcon, LIQUID_GLASS_HOVER_CLASS, LIQUID_GLASS_SUBTLE_CLASS } from "@mike/ui";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import type { PickedIntakeRequest } from "../intake/IntakeRequestPickerModal";
@@ -33,6 +34,14 @@ export function InitialView({
 }: InitialViewProps) {
     const { user } = useAuth();
     const { profile } = useUserProfile();
+    const { quickActionsVisible, governedByOrganization } =
+        useWorkspacePreferences();
+    // Shown by default in Personal, as before the profile loads. In an
+    // organization's workspace only once its setting is known to allow them:
+    // until then (or if it could not be read) it may have turned them off.
+    const showQuickActions = governedByOrganization
+        ? quickActionsVisible === true
+        : quickActionsVisible !== false;
     const [loaded, setLoaded] = useState(false);
     const [iconOffset, setIconOffset] = useState(0);
     const [textOffset, setTextOffset] = useState(0);
@@ -58,23 +67,23 @@ export function InitialView({
     }, [iconOffset]);
 
     function handleQuickAction(action: QuickAction) {
-        const workflow = action.workflow;
+        const skill = action.skill;
         if (action.document_upload) {
             // The template-drafting default should open the picker on the
             // Templates tab, as the pre-database quick action did. Title is
             // the only stable handle the quick-action row exposes today; if
             // the user renames their copy the picker falls back to Files.
             const wantsTemplates =
-                workflow.title.trim().toLowerCase() === "draft from template";
-            chatInputRef.current?.startWorkflowDocumentSelection(
-                workflow,
+                skill.title.trim().toLowerCase() === "draft from template";
+            chatInputRef.current?.startSkillDocumentSelection(
+                skill,
                 action.prompt,
                 wantsTemplates
                     ? { initialDocumentTab: "templates" }
                     : undefined,
             );
         } else {
-            chatInputRef.current?.startWorkflow(workflow, action.prompt);
+            chatInputRef.current?.startSkill(skill, action.prompt);
         }
     }
 
@@ -133,7 +142,7 @@ export function InitialView({
                     </p>
                 </div>
 
-                {profile?.quickActionsVisible !== false && (
+                {showQuickActions && (
                     <div className="flex flex-col items-center">
                         <div className="group relative flex h-5 items-center justify-center">
                             <span className="flex items-center gap-1.5 text-xs font-medium text-gray-800">
@@ -164,7 +173,7 @@ export function InitialView({
                                     className={`inline-flex h-8 items-center justify-center rounded-full px-3 font-medium text-gray-600 ${LIQUID_GLASS_SUBTLE_CLASS} ${LIQUID_GLASS_HOVER_CLASS} transition-all hover:text-gray-900 active:scale-[0.98] disabled:cursor-default disabled:opacity-45 disabled:active:scale-100`}
                                 >
                                     {action.name?.trim() ||
-                                        action.workflow.title}
+                                        action.skill.title}
                                 </button>
                             ))}
                         </div>

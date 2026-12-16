@@ -27,6 +27,17 @@ To opt out, set `SENTRY_DISABLED=true`
 browser and add-in builds); to use your own Sentry instead, set the matching
 `*_SENTRY_DSN`.
 
+**MikeGC destination.** In this repository "the Mike project's Sentry" and
+"the built-in Mike DSNs" mean MikeGC's own projects in the
+`open-legal-products` Sentry organization: `mikegc-backend`,
+`mikegc-frontend` and `mikegc-word-addin`. Upstream Mike reports to the
+separate `mike-*` projects. The table is `MIKE_SENTRY_DSN` in
+`backend/src/lib/observability/sentry.ts` and
+`packages/client/src/sentryEvent.ts`; keep MikeGC's values when merging
+upstream. The repository variables for image publication are
+`SENTRY_ORG=open-legal-products`, `SENTRY_PROJECT_FRONTEND=mikegc-frontend`
+and `SENTRY_PROJECT_BACKEND=mikegc-backend`.
+
 The [data audit](sentry-data-audit.md) preserves the earlier leak findings and
 records the final transport boundary that closes them. Internal source-code
 filenames identify the failing code; client document filenames are excluded.
@@ -99,7 +110,7 @@ cannot stop that sender. The controls below protect different things:
 
 | Control | Current implementation / verified state | Limit |
 | --- | --- | --- |
-| Repeat budget after privacy filtering | Pinned fingerprints use their complete controlled fingerprint and severity; fingerprints containing `{{ default }}` also use exception type and top frame. Only the first accepted observation of an issue/severity that day bypasses the repeat allowance; repeats send at power-of-two occurrences. One quiet hour resets occurrence sampling, never first-observation eligibility. Mike's projects have a hard ceiling of **50 total events/day** per budget, including new issues, escalations and diagnostic probes. Repeats use at most 25 slots, reserving the rest for new failures/escalations. Matching uses the resolved host/project, even for explicitly configured DSNs or rotated keys. Other projects have no daily cap by default. | SDK budgets are per process/thread/task pane. Browser budgets live in each Next tunnel process, where the runtime destination is known. Occurrence and daily-identity caches are each bounded to 1,000 issue/severity keys; daily-identity overflow conservatively uses repeat capacity. Quiet resets and eviction never reset daily counters or restore new-issue capacity; process restarts do. A fixed local warning is emitted once when the daily ceiling rejects an event. This is not a hard account quota or protection against direct public-DSN submissions. |
+| Repeat budget after privacy filtering | Pinned fingerprints use their complete controlled fingerprint and severity; fingerprints containing `{{ default }}` also use exception type and top frame. Only the first accepted observation of an issue/severity that day bypasses the repeat allowance; repeats send at power-of-two occurrences. One quiet hour resets occurrence sampling, never first-observation eligibility. Mike's projects have a hard ceiling of **50 total events/day** per budget, including new issues, escalations and diagnostic probes. Repeats use at most 25 slots, reserving the rest for new failures/escalations. Matching uses the resolved host/project, even for explicitly configured DSNs or rotated keys. Other projects have no daily cap by default. | SDK budgets are per process/thread/task pane. Browser budgets live in each Next tunnel process, where the runtime destination is known. Occurrence and daily-identity caches are each bounded to 1,000 issue/severity keys; daily-identity overflow conservatively uses repeat capacity. Quiet resets and eviction never reset daily counters or restore new-issue capacity; process restarts do. A boot failure is the exception to restarts: the backend records the failures it reported (stage, code and configuration field names, no values) in `mike-backend-boot-failure-reports-<hash>.json` in the OS temp directory, one file per install (the hash is of its working directory, entry script and dotenv path, which are not stored), and does not report the same one again for 24 hours, so a supervisor restarting a backend that refuses to start sends one event a day rather than one per restart; the log line and exit code are unchanged, and a failure is reported as before when that file cannot be read or written. A fixed local warning is emitted once when the daily ceiling rejects an event. This is not a hard account quota or protection against direct public-DSN submissions. |
 | Duplicate and expected-error suppression | Explicit reports mark the same error object to prevent a later console/unhandled duplicate. API 4xx and deliberate client cancellations are excluded from the API reporting paths. | New error objects or independent console messages can still produce events. Grouping several events into one issue does not make them one quota unit. |
 | Non-error telemetry | The final transport rejects sessions, transactions, spans, logs, replay, attachments and every other non-error item. | Adding a new telemetry category requires an explicit privacy-reviewed policy change. |
 | Sentry spike protection | Enabled on all three projects of the `open-legal-products` organization when checked on 2026-10-20 UTC; no project notification actions are attached. | Uses historical volume; Sentry explicitly says it must not be the sole defense. |
@@ -180,7 +191,13 @@ however many users hit it.
   Rate limits and dependency outages are warnings; unexplained failures and
   rejected deployment credentials are errors. Unknown credential ownership
   stays visible. A chat turn may mark a known user-account refusal handled
-  when it returns the remedy to that user. Background memory jobs and tabular
+  when it returns the remedy to that user. A Vercel AI Gateway 403 carrying
+  the gateway's own error is a `chat.provider_rejected` account refusal,
+  read from the status and the body under the SDK's error class: the turn
+  shows the gateway's sanitized reason to the owner of a personal key and a
+  fixed sentence to everyone else, and it stays reported (warning for a
+  personal key, error for a shared one) because the reason is relayed, not
+  recognized. Background memory jobs and tabular
   cells retain reports because they do not own that interaction. Deterministic
   provider refusals end memory retries; no available model leaves the curator
   idle for a later turn. Repeat sampling belongs to the final transport, never
@@ -200,7 +217,7 @@ however many users hit it.
   still invalid after the automatic recompile, timeouts, and provider errors
   are warnings; crashes and storage or database failures are errors.
 - Process lifecycle: boot configuration failures, worker-thread crashes and
-  respawns, graceful-shutdown errors, workflow-sync job failures. Unhandled
+  respawns, graceful-shutdown errors, skill-sync job failures. Unhandled
   promise rejections are reported and then still exit the process, exactly
   as Node does with reporting disabled; enabling Sentry never changes how
   the process lives or dies.
@@ -267,6 +284,15 @@ minified browser frames cannot promise an original TypeScript line without it.
 - Everything else that reaches `console.error`, deduplicated as above. An
   error reported explicitly is also not filed a second time if the same
   object then escapes to the browser's unhandled-error or rejection handler.
+- Limits of whatever sits in front of the API (`component=gateway-limit`,
+  warning). Neither is visible from the gateway or the backend, so the
+  browser reports them: a `413` that carries none of the backend's own codes
+  (`stage=payload-too-large`: a reverse proxy's or serverless host's
+  request-size cap refused the body, one issue per route), and an assistant
+  stream that ended without its `[DONE]` marker (`stage=stream-incomplete`: a
+  proxy or function time limit, or a restart, closed a reply that was still
+  running). The backend's own size limits answer with a `code` and are not
+  reported.
 
 **Word add-in**
 
@@ -292,9 +318,11 @@ in depth, but neither is the final guarantee: SDK session items bypass
 and rebuilds the complete envelope before serialization. It is installed in
 the backend, Next server/edge, browser, and all Word add-in entries.
 
-- Only error `event` items may leave. Sessions (including authenticated `did`),
-  client reports, attachments, replay, traces, logs, metrics and unknown future
-  item types are dropped locally without a network request.
+- Only error `event` items may leave by default. Sessions (including
+  authenticated `did`), client reports, attachments, replay, traces, logs,
+  metrics and unknown future item types are dropped locally without a network
+  request. The backend can opt in to structured logs and metrics; see
+  [Structured logs and metrics](#structured-logs-and-metrics).
 - Error/console prose is replaced with a description made from approved
   operation, component, stage, error-kind, method, normalized route, status,
   and error-code values. For example:
@@ -330,10 +358,25 @@ the backend, Next server/edge, browser, and all Word add-in entries.
   so 403/404/405/413 are the deployment's storage or proxy, not the file.
   Online means the browser reports connectivity, not that a server is reachable. Arbitrary
   codes/names/messages and dependency metadata are not transmitted.
+- A document text job that cannot read its source file adds
+  `storage_failure` (not_found/ambiguous_404/bucket_not_found/access_denied/storage_unconfigured/timeout/other;
+  `not_found` only for the store's own missing-object answer, which fails the
+  job once; a 404 that does not name the object is `ambiguous_404` and retried),
+  `storage_backend` (s3/fs/supabase/custom), `text_job_origin`
+  (new_version/requeue_or_backfill/unknown), `file_type_class`
+  (pdf/word/spreadsheet/presentation/other) and `size_bucket`
+  (under_1mb/1mb_to_10mb/10mb_to_50mb/over_50mb/unknown). Never the
+  storage key, file name, exact size or a document ID.
 - Queue diagnostics retain static `queue` labels and bounded numeric
   `network_failure_count` and `outage_minutes`. Parser retry verdicts stay local;
   event kinds identify deterministic parse failures without transmitting parser
   input or output.
+- The skill sync job reports GitHub's HTTP status as `dependency_status`
+  (none when the response was cut off after a 200; the transport's code is
+  `failure_code`, such as `UND_ERR_SOCKET`), the kind `skills.source_rate_limited` or `skills.source_unavailable`,
+  `skill_source_auth` (`token` or `anonymous`; never the token) and
+  `skill_catalog` (`kept` when the install went on with the catalog it had,
+  `missing` when there was none and the job failed).
 - Process warnings retain finite `warning_name`, Node `DEPnnnn` or reviewed
   SDK `warning_code`, finite `warning_emitter`/`warning_event`, and bounded
   numeric `warning_listener_count`. SDK deprecation codes distinguish known
@@ -342,7 +385,9 @@ the backend, Next server/edge, browser, and all Word add-in entries.
 - Provider diagnostics retain reviewed `provider_error_type` and
   `provider_reason` values alongside status. Quota/account verdicts are
   classified locally; response bodies and credential ownership data are not
-  transmitted.
+  transmitted. A gateway 4xx whose type is outside the reviewed list carries
+  no `provider_error_type`: neither the unreviewed string nor the SDK's
+  catch-all `internal_server_error` class stands in for it.
 - Invalid configuration reports may name approved environment **fields**, never
   their values. Converter failures distinguish missing binary, timeout and
   nonzero exit without sending stderr or document paths.
@@ -369,6 +414,56 @@ and `packages/client/src/sentryPrivacy.ts`, with a synchronization test.
 When adding diagnostics, extend reviewed enum/ID fields and their tests. Do not
 add free-form text just to restore a more detailed exception message.
 
+## Structured logs and metrics
+
+Off by default. With `SENTRY_LOGS=on` the backend also sends its structured
+logs to [Sentry Logs](https://docs.sentry.io/platforms/javascript/guides/node/logs/)
+and its counters to [Sentry's Application Metrics](https://docs.sentry.io/platforms/javascript/guides/node/metrics/),
+to whichever project its error events go to. Error events and their 50-a-day
+ceiling are unaffected. The web app and the Word add-in do not send logs.
+
+The backend's logger is `backend/src/lib/log.ts`:
+
+```ts
+import { countMetric, log, logEvent, tpl } from "../lib/log";
+
+log.warn("dbq", "poll failed", error);                    // "[dbq] poll failed" + error printed
+log.info(tpl`[dbq] runner started (poll ${ms}ms)`);       // values printed, not sent
+logEvent("info", "tool-activity", "counted", { tool, count });
+countMetric("tool_activity", count, { kind, tool, outcome });
+```
+
+Every call prints to the process log exactly as `console.warn` or
+`console.log` would. What goes to Sentry is narrower:
+
+| Part | Printed | Sent to Sentry |
+|---|---|---|
+| Scope and message | yes | yes; both must be literals in the source |
+| A `tpl` line's values | yes | no; each is sent as `{}` |
+| `logEvent` and `countMetric` attributes | yes | only `kind`, `tool`, `outcome` and `count`, each a number, a boolean, or a string shaped like an identifier (letters, digits, `_ . : -`, at most 64 characters) |
+| `detail` arguments (errors, paths, objects) | yes | never |
+
+The privacy boundary enforces this again on the way out: it rebuilds each log
+and metric from those fields, refuses a body that is not `[scope] message` or
+a metric name that is not an identifier, and drops every attribute not named
+in `TELEMETRY_ATTRIBUTES` (`sentryPrivacy.ts`, mirrored in
+`packages/client`), including the SDK's own (`user.*`, `server.address`,
+`sentry.*`) except the environment and release. To send a new attribute, add
+its name there in both copies; a shape check alone cannot tell an identifier
+from a file name or a key.
+`backend/src/__tests__/logContract.test.ts` fails if a scope, message or
+metric name is built at run time, or if code calls `Sentry.logger` or
+`Sentry.metrics` directly. As with diagnostic labels, never put a client's
+words in a scope, a message or a metric name.
+
+At most `SENTRY_MAX_LOGS_PER_DAY` logs and as many metrics (default 5,000
+each) leave one process per UTC day; one `[sentry]` warning marks the limit.
+Logs and metrics are billed by Sentry separately from errors.
+
+`console.error` is not part of this: it is already filed as an error event.
+Warn and info lines that still call `console.warn` or `console.log` directly
+(a message with no `[scope]`, or one built from a variable) are printed only.
+
 ## Configuration
 
 Backend (`backend/.env`, read at process start):
@@ -393,7 +488,8 @@ and `MIKE_BUILD_SENTRY_DISABLED`. A non-empty runtime `SENTRY_DSN` or
 `SENTRY_DISABLED` overrides the corresponding default; empty values preserve
 it. Leave `MIKE_VERSION` and `GIT_SHA` commented in the sample `.env` when
 using published images so their baked release identity survives `env_file`.
-Without a version the release is `mike@0.0.0` (plus `+<sha12>` if available).
+Without `MIKE_VERSION` the release uses the version from `/VERSION` stamped at
+build time; only a build that found neither is `mike@0.0.0`.
 
 Web app. One runtime setting on the Next server decides where every web-app
 report goes, the server's own and the browser's: the browser SDK always starts
@@ -441,6 +537,27 @@ produced by every runtime (`packages/client/src/sentryEvent.ts`,
 (`packages/client/src/releaseName.cjs`), so uploaded maps attach to the
 release the events carry.
 
+Every build resolves the parts itself, so a build with no arguments still
+reports a real version (`packages/client/src/releaseName.cjs`,
+`resolveBuildIdentity`; the backend's `npm run build` stamps the result into
+`dist/build-identity.json`, and `next.config.ts` and the add-in's
+`webpack.config.js` inline it into their bundles). In order:
+
+1. An explicit `SENTRY_RELEASE` names the whole release.
+2. `MIKE_VERSION` and `GIT_SHA`, given as build arguments or, for the backend
+   and the Next server, at runtime.
+3. The version in the checked-in `/VERSION` file, and the commit the build
+   platform exposes (`VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA`,
+   `WORKERS_CI_COMMIT_SHA`, `RENDER_GIT_COMMIT`, `RAILWAY_GIT_COMMIT_SHA`,
+   `GITHUB_SHA`, `SOURCE_COMMIT`) or, in a git checkout, its `HEAD` read from
+   `.git`.
+4. `0.0.0`, with no commit.
+
+A version that is not semver and a commit that is not a 7 to 40 character hex
+hash are ignored, and the next source is tried. The Docker build contexts have
+no `.git`, so an image built without `GIT_SHA` is `mike@<version>` with no
+commit.
+
 Where the parts come from:
 
 | Build | Release | Image tags |
@@ -448,12 +565,15 @@ Where the parts come from:
 | `v<VERSION>` tag, published by CI | `mike@2.1.0+<sha12>` | `2.1.0`, `latest` |
 | push to `main`, published by CI | `mike@2.1.0-dev.<run>+<sha12>` | `2.1.0-dev.<run>`, `main` |
 | your own `docker compose build` with `MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD)` | `mike@2.1.0+<sha12>` | local |
-| your own build without them | `mike@0.0.0+<sha12>` or `mike@0.0.0` | local |
+| your own `docker compose build` without them | `mike@2.1.0` (from `/VERSION`; no commit in the context) | local |
+| a platform build from the repository (Vercel and similar) | `mike@2.1.0+<sha12>` (platform commit variable) | n/a |
+| `npm run build` in a git checkout | `mike@2.1.0+<sha12>` (checkout `HEAD`) | n/a |
+| a build with no `/VERSION` and no version argument | `mike@0.0.0` | local |
 
-`0.0.0` is deliberate: a build that did not come from the release workflow is
-valid but visibly not a release, and the backend warns about it at boot in
-production. Set `MIKE_VERSION` and `GIT_SHA` as build arguments for images you
-build yourself; leave them unset at runtime when using published images so
+`0.0.0` means the version is unknown: valid but visibly not a release, and the
+backend warns about it at boot in production. Set `GIT_SHA` as a build
+argument for images you build yourself to add the commit; leave
+`MIKE_VERSION` and `GIT_SHA` unset at runtime when using published images so
 the baked identity is preserved. Runtime `SENTRY_RELEASE` overrides the whole
 string for the backend and Next server only. In a pulled web image the browser
 keeps its build-time release (`NEXT_PUBLIC_SENTRY_RELEASE`, or the baked
@@ -464,7 +584,7 @@ on published images to keep all runtimes on their baked release. Release
 overrides must not contain customer information.
 
 Each release uses the original image digests. The workflow retains each build
-in GHCR as `mike-{backend,frontend}:build-<version>`, with the source commit and
+in GHCR as `mikegc-{backend,frontend}:build-<version>`, with the source commit and
 version in its image labels. It builds only after a registry lookup confirms
 the image is absent; authentication, network and unexpected registry errors
 stop the run. An existing version must match its saved build exactly.
@@ -522,7 +642,7 @@ and `NODE_OPTIONS` in the Dockerfile), so backend frames already read
 
 The build plugin stamps each bundle with a debug ID and uploads the maps
 under it, so frames resolve regardless of the release name; the release tag on
-events still comes from `MIKE_VERSION` and `GIT_SHA`, or the explicit
+events still comes from the version and commit, or the explicit
 `SENTRY_RELEASE` override, as described above.
 
 #### Setting it up in Sentry
@@ -628,7 +748,7 @@ fails the run if not.
 
 Where events go is decided together with where maps go, so a fork never
 reports upstream by accident. The image owner is the repository owner, so a
-fork publishes to `ghcr.io/<owner>/mike-*` with no setup, and:
+fork publishes to `ghcr.io/<owner>/mikegc-*` with no setup, and:
 
 | Repository | Events | Source maps |
 | --- | --- | --- |
@@ -926,7 +1046,7 @@ Provider quota exhaustion and zero-allocation responses are deterministic
 refusals: neither the SDK nor memory jobs retry them. Shared deployment or
 organization credentials make these operator-actionable errors. A recognized
 personal-key refusal is handled where shown to the user; an opaque 403/404
-remains visible. Locally authored missing-key/model configuration refusals are
+remains visible, as does a gateway account refusal whose reason is only relayed. Locally authored missing-key/model configuration refusals are
 warnings. Deployment-specific configuration problems still require operators
 to correct their settings.
 

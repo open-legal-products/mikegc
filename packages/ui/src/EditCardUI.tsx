@@ -1,8 +1,8 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { EditCardsSectionContext } from "./EditCardsSectionContext";
 import { PillButtonUI } from "./PillButtonUI";
-import { TextButtonUI } from "./TextButtonUI";
 import { TextSlabUI } from "./TextSlabUI";
 
 export type EditCardUIBusyAction =
@@ -31,7 +31,8 @@ export interface EditCardUIProps {
     statusMessage?: string;
     statusMessageClassName?: string;
     ariaBusy?: boolean;
-    className?: string;
+    /** The card's own surface. Left off in a section, which edits share. */
+    surfaceClassName?: string;
     actionsDisabled?: boolean;
     busyAction?: EditCardUIBusyAction;
     onView?: () => void;
@@ -39,8 +40,6 @@ export interface EditCardUIProps {
     onAccept?: () => void;
     onReject?: () => void;
     onAcceptAndApply?: () => void;
-    /** Renders the dismiss control. Omit where the card cannot be closed. */
-    onClose?: () => void;
 }
 
 /**
@@ -58,16 +57,16 @@ export function EditCardUI({
     statusMessage,
     statusMessageClassName = "",
     ariaBusy = false,
-    className = "",
+    surfaceClassName = "",
     actionsDisabled = false,
     busyAction,
-    onClose,
     onView,
     onApply,
     onAccept,
     onReject,
     onAcceptAndApply,
 }: EditCardUIProps) {
+    const inSection = useContext(EditCardsSectionContext);
     const hasEditText =
         replacementText !== undefined || originalText !== undefined;
     const hasReplacement =
@@ -79,7 +78,6 @@ export function EditCardUI({
     const showAcceptAndApply =
         !!onAcceptAndApply || busyAction === "accept-and-apply";
     const hasActions =
-        !!onClose ||
         !!onView ||
         showApply ||
         showAcceptAndApply ||
@@ -88,7 +86,7 @@ export function EditCardUI({
 
     return (
         <div
-            className={className}
+            className={inSection ? undefined : surfaceClassName}
             data-edit-status={status}
             aria-busy={ariaBusy || busyAction !== undefined || undefined}
         >
@@ -104,7 +102,7 @@ export function EditCardUI({
                         </span>
                     )}
                     {reason && (
-                        <p className="min-w-0 flex-1 font-serif text-sm text-gray-500">
+                        <p className="min-w-0 flex-1 font-serif text-sm text-gray-800">
                             {reason}
                         </p>
                     )}
@@ -116,7 +114,7 @@ export function EditCardUI({
                 // view; focusable so the scroll is reachable by keyboard.
                 <TextSlabUI
                     tabIndex={0}
-                    className="max-h-40 overflow-y-auto overscroll-contain font-sans text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                    className="max-h-40 overflow-y-auto overscroll-contain rounded-md font-sans text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
                 >
                     {previewContent !== undefined ? (
                         previewContent
@@ -219,11 +217,6 @@ export function EditCardUI({
                             )}
                         </PillButtonUI>
                     )}
-                    {onClose && (
-                        <TextButtonUI size="xs" title="Close tracked change" onClick={onClose} className="ml-auto">
-                            Close
-                        </TextButtonUI>
-                    )}
                     {onView && (
                         <PillButtonUI
                             tone="black"
@@ -236,7 +229,7 @@ export function EditCardUI({
                                     ? "This change has been resolved and is no longer in the document."
                                     : undefined
                             }
-                            className={onClose ? undefined : "ml-auto"}
+                            className="ml-auto"
                         >
                             View
                         </PillButtonUI>

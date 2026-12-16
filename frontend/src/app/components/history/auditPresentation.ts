@@ -1,4 +1,15 @@
 import type { AuditEvent, OrgPrivateContentKind } from "@/app/lib/mikeApi";
+import { PERSONAL_WORKSPACE_LABEL } from "@/app/contexts/WorkspaceContext";
+
+/**
+ * The workspace a personal activity row happened in: Personal, or its
+ * organization by current name. An organization whose name is no longer
+ * available is still named as one rather than passed off as Personal.
+ */
+export function auditWorkspace(event: AuditEvent): string {
+  if (!event.org_id) return PERSONAL_WORKSPACE_LABEL;
+  return event.org_name?.trim() || "Organization";
+}
 
 export interface AuditPrivateAccess {
   kind: OrgPrivateContentKind;
@@ -14,7 +25,7 @@ export function auditPrivateAccess(
   if (!event.org_id || !value || typeof value !== "object") return null;
   const access = value as Record<string, unknown>;
   if (
-    !["project", "workflow", "chat", "tabular_review", "document"].includes(
+    !["project", "skill", "chat", "tabular_review", "document"].includes(
       String(access.kind),
     ) ||
     typeof access.item_id !== "string" ||
@@ -40,6 +51,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "org.member_exports.blocked": "Member exports turned off",
   "org.member_deletes.allowed": "Member data deletion allowed",
   "org.member_deletes.blocked": "Member data deletion turned off",
+  "org.preferences.updated": "Workspace preferences updated",
   "org.created": "Organization created",
   "org.deleted": "Organization deleted",
   "org.restored": "Organization restored",
@@ -67,7 +79,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "document.uploaded": "Document uploaded",
   "document.generated": "Document generated",
   "document.edited": "Document edited",
-  "workflow.applied": "Workflow applied",
+  "skill.applied": "Skill applied",
   "tabular.created": "Review created",
   "tabular.generated": "Review run completed",
   "playbook.created": "Playbook created",
@@ -85,10 +97,10 @@ export const ACTION_LABELS: Record<string, string> = {
 export const SURFACE_LABELS: Record<string, string> = {
   assistant: "Assistant",
   project: "Project",
-  word: "Word",
+  word: "Word add-in",
   tabular: "Tabular",
   playbooks: "Playbooks",
-  workflows: "Workflows",
+  skills: "Skills",
   account: "Account",
   organization: "Organization",
 };
@@ -108,7 +120,7 @@ export function auditAction(event: AuditEvent): string {
     "document.uploaded": "Document upload",
     "document.generated": "Document generation",
     "document.edited": "Document edit",
-    "workflow.applied": "Workflow application",
+    "skill.applied": "Skill application",
     "tabular.created": "Review creation",
     "tabular.generated": "Review run",
     "playbook.created": "Playbook creation",
@@ -163,7 +175,7 @@ export function auditSubject(event: AuditEvent) {
   else if (action.startsWith("org.")) type = "Organization";
   else if (action.startsWith("document.")) type = "Document";
   else if (action.startsWith("chat.")) type = "Chat";
-  else if (action.startsWith("workflow.")) type = "Workflow";
+  else if (action.startsWith("skill.")) type = "Skill";
   else if (action.startsWith("tabular.") || action === "export.tabular")
     type = "Review";
   else if (action.startsWith("playbook.run")) type = "Playbook run";

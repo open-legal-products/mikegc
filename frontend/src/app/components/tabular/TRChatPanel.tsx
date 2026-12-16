@@ -4,6 +4,7 @@ import { nextRevealLength } from "./tabularReveal";
 
 import { useMarkdownCheckpoint } from "../assistant/message/markdownCheckpoint";
 import { createCitationPreprocessor } from "../assistant/message/citationPreprocessor";
+import { preprocessCitations } from "../assistant/message/citationUtils";
 import {
     memo,
     useMemo,
@@ -42,13 +43,21 @@ import {
     DocReadBlock,
     EventBlock,
     ReasoningBlock,
+    CitationsRecordedBlock,
 } from "../assistant/message/EventBlocks";
 import { readSseFrames } from "@/app/lib/sse";
+import {
+    citationsRecordedEvent,
+    currentCitationSteps,
+    isRecordingCitations,
+    recordingCitationsEvent,
+} from "@/app/lib/citationsRecorded";
 import { chatRequestError } from "@/app/lib/assistantTurnStream";
 import { restoreOptimisticallyDeletedRows } from "@/app/lib/optimisticRows";
 import { notifyError, notifyInfo } from "@/app/lib/userFacingError";
 import {
     CHAT_CHANGED_MESSAGE,
+    CHAT_CHANGED_TITLE,
     TURN_INTERRUPTED_MESSAGE,
     TURN_MAY_BE_RUNNING_MESSAGE,
     checkHistoryLabel,
@@ -56,7 +65,10 @@ import {
     isUncertainDelivery,
     uncertainDeliveryError,
 } from "@/app/lib/chatTurnFailure";
-import { LIQUID_GLASS_FLAT_CLASS } from "@/app/components/ui/liquid-surface";
+import {
+    LIQUID_GLASS_FLAT_CLASS,
+    LIQUID_GLASS_FLOAT_CLASS,
+} from "@/app/components/ui/liquid-surface";
 import { ChatPanelHeader } from "../shared/ChatPanelHeader";
 import { HeaderActionsMenu } from "../shared/HeaderActionsMenu";
 import { cn } from "@/app/lib/utils";
@@ -144,6 +156,12 @@ function parseCourtlistenerCaseSearches(value: unknown) {
 
 interface Props {
     reviewId: string;
+    /**
+     * "sheet" (md up): a sheet of its own beside the review's, in the
+     * sidebar's material. "inline" (small screens): a card in place of
+     * the table.
+     */
+    placement?: "inline" | "sheet";
     reviewTitle?: string | null;
     projectName?: string | null;
     onCitationClick: (colIdx: number, rowIdx: number) => void;
@@ -158,30 +176,6 @@ interface Props {
      * length of a fetch.
      */
     canSend?: boolean | null;
-}
-
-// ---------------------------------------------------------------------------
-// Citation preprocessing (matches AssistantMessage.tsx pattern)
-// ---------------------------------------------------------------------------
-
-function preprocessTRCitations(
-    text: string,
-    annotations: TRCitationAnnotation[],
-    citationsList: TRCitationAnnotation[],
-): string {
-    return text.replace(/\[(\d+(?:,\s*\d+)*)\]/g, (full, refsStr) => {
-        const refs = (refsStr as string)
-            .split(",")
-            .map((s: string) => parseInt(s.trim(), 10));
-        const tokens = refs.flatMap((ref: number) => {
-            const ann = annotations.find((a) => a.ref === ref);
-            if (!ann) return [];
-            const idx = citationsList.length;
-            citationsList.push(ann);
-            return [`\`§${idx}§\`\u200B`];
-        });
-        return tokens.length > 0 ? tokens.join("") : full;
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +205,7 @@ function TRAssistantMessage({
     const lastContentIndex = events.findLastIndex(event => event.type === "content");
     const lastContent = events[lastContentIndex];
     const {richText, plainTail} = useMarkdownCheckpoint(lastContent?.type === "content" ? lastContent.text : "", !!msg.isStreaming && lastContentIndex === events.length - 1);
-    const processCitations = useMemo(() => createCitationPreprocessor(preprocessTRCitations), []);
+    const processCitations = useMemo(() => createCitationPreprocessor(preprocessCitations<TRCitationAnnotation>), []);
     const processedTexts = events.map((event, index) => event.type === "content"
         ? processCitations(index, index === lastContentIndex ? richText : event.text, annotations, citationsList) : "");
 
@@ -245,6 +239,15 @@ function TRAssistantMessage({
         return false;
     };
 
+    // A cited document opens at the first cell that cites it.
+    const citationSteps = currentCitationSteps(events);
+    const openCitedCell = ({ ref }: { ref: number }) => {
+        const cell = annotations.find((annotation) => annotation.ref === ref);
+        return cell
+            ? () => onCitationClick(cell.col_index, cell.row_index)
+            : undefined;
+    };
+
     const renderPreEvent = (
         event: AssistantEvent,
         index: number,
@@ -273,6 +276,22 @@ function TRAssistantMessage({
                     isStreaming={event.isStreaming}
                     showConnector={showConnector}
                     showFileIcon={false}
+                />
+            );
+        }
+        if (event.type === "citations_recorded") {
+            return (
+                <CitationsRecordedBlock
+                    key={key}
+                    refs={event.refs}
+                    removedRefs={event.removed_refs}
+                    sources={event.sources}
+                    quotesNotFound={event.quotes_not_found}
+                    rejected={event.rejected}
+                    isStreaming={!!event.isStreaming}
+                    interrupted={!!event.interrupted}
+                    showConnector={showConnector}
+                    openSource={source => citationSteps.get(source.ref) === event ? openCitedCell(source) : undefined}
                 />
             );
         }
@@ -456,6 +475,7 @@ const COMPOSER_GAP = 16;
 
 export function TRChatPanel({
     reviewId,
+    placement = "inline",
     reviewTitle,
     projectName,
     onCitationClick,
@@ -907,10 +927,13 @@ export function TRChatPanel({
         return e.type === "thinking" && !!e.isStreaming;
     }
 
-    function clearStreamingPlaceholders() {
+    function finishStreamingSteps() {
         const before = eventsRef.current;
-        const after = before.filter((e) => !isStreamingPlaceholder(e));
-        if (after.length === before.length) return;
+        if (!before.some(e => isStreamingPlaceholder(e) || isRecordingCitations(e))) return;
+        const after = before.filter(e => !isStreamingPlaceholder(e)).map(e =>
+            e.type === "citations_recorded" && e.isStreaming
+                ? { ...e, isStreaming: false, interrupted: true } : e,
+        );
         eventsRef.current = after;
         const snapshot = [...after];
         setMessages((prev) => {
@@ -1296,7 +1319,7 @@ export function TRChatPanel({
         // attempt created; it refuses once the panel has moved on.
         const retryThisTurn = async () => {
             if (!turnStillCurrent(gen, cursor.chatId)) {
-                notifyInfo(CHAT_CHANGED_MESSAGE);
+                notifyInfo(CHAT_CHANGED_TITLE, CHAT_CHANGED_MESSAGE);
                 return;
             }
             await handleSubmit(message, {
@@ -1418,7 +1441,7 @@ export function TRChatPanel({
                             // tab. The server has already stored the partial
                             // answer and [DONE] follows immediately, so all
                             // that is left is to stop pretending to think.
-                            clearStreamingPlaceholders();
+                            finishStreamingSteps();
                             continue;
                         }
 
@@ -1849,6 +1872,27 @@ export function TRChatPanel({
                             continue;
                         }
 
+                        if (data.type === "citations_recorded_start") {
+                            pushEvent(recordingCitationsEvent());
+                            continue;
+                        }
+
+                        if (data.type === "citations_recorded") {
+                            const recorded = citationsRecordedEvent(data);
+                            // Completes the step its start frame opened, or adds it.
+                            if (
+                                !updateMatchingEvent(
+                                    isRecordingCitations,
+                                    () => recorded,
+                                )
+                            ) {
+                                pushEvent(recorded);
+                            }
+                            // The model writes the answer next.
+                            pushThinkingPlaceholder();
+                            continue;
+                        }
+
                         if (data.type === "doc_read_start") {
                             pushEvent({
                                 type: "doc_read",
@@ -1893,7 +1937,7 @@ export function TRChatPanel({
                                 },
                             );
                             flushDrip();
-                            clearStreamingPlaceholders();
+                            finishStreamingSteps();
                             pushEvent({
                                 type: "error",
                                 message: failure.message,
@@ -1918,21 +1962,29 @@ export function TRChatPanel({
                                 }
                                 return updated;
                             });
-                            notifyError(failure, {
-                                action: "get a response",
-                                operation: "tabular.chat",
-                                dedupeKey: `tr-chat-error:${cursor.chatId ?? reviewId}`,
-                                onRetry: retry,
-                            });
+                            // A rejected key is told by the key notice
+                            // raised above; a second one would repeat it.
+                            if (data.code !== "invalid_api_key") {
+                                notifyError(failure, {
+                                    action: "get a response",
+                                    operation: "tabular.chat",
+                                    dedupeKey: `tr-chat-error:${cursor.chatId ?? reviewId}`,
+                                    onRetry: retry,
+                                });
+                            }
                             setIsLoading(false);
                             continue;
                         }
 
                         if (data.type === "citations") {
-                            // End-of-stream signal — scrub any lingering
-                            // placeholders so they don't persist into the
-                            // finalised message.
-                            clearStreamingPlaceholders();
+                            // The final frame ends the stream — scrub any
+                            // lingering placeholders so they don't persist
+                            // into the finalised message. Partial frames
+                            // arrive as cite_sources records citations,
+                            // before the answer.
+                            if (data.status === "final") {
+                                finishStreamingSteps();
+                            }
                             const incoming = (data.citations ??
                                 []) as TRCitationAnnotation[];
                             setMessages((prev) => {
@@ -2065,7 +2117,7 @@ export function TRChatPanel({
             if (streamGenerationRef.current !== gen) return;
 
             flushDrip();
-            clearStreamingPlaceholders();
+            finishStreamingSteps();
             setMessages((prev) => {
                 const updated = [...prev];
                 const last = updated[updated.length - 1];
@@ -2102,7 +2154,7 @@ export function TRChatPanel({
                 !isAbort &&
                 isUncertainDelivery(err, Boolean(serverChatId && serverTurnId));
             stopDrip();
-            clearStreamingPlaceholders();
+            finishStreamingSteps();
             setMessages((prev) => {
                 const updated = [...prev];
                 const last = updated[updated.length - 1];
@@ -2154,7 +2206,7 @@ export function TRChatPanel({
                 serverChatId && serverTurnId
                     ? async () => {
                           if (!turnStillCurrent(gen, serverChatId)) {
-                              notifyInfo(CHAT_CHANGED_MESSAGE);
+                              notifyInfo(CHAT_CHANGED_TITLE, CHAT_CHANGED_MESSAGE);
                               return;
                           }
                           await recoverTurn(gen, serverChatId, serverTurnId);
@@ -2188,14 +2240,16 @@ export function TRChatPanel({
             }
             className={cn(
                 "flex flex-col relative",
-                // Mobile: replaces the table, filling the row minus margins.
-                // md+: fixed width beside the table, top-aligned with it
-                // (below the toolbar).
-                // The table's 26px right margin minus this 20px overlap
-                // leaves the same 6px gap as the IDE panel dividers.
-                "flex-1 min-w-0 mx-3 mb-3 md:flex-none md:w-[var(--tr-chat-panel-width)] md:mt-12 md:-ml-5 md:mr-6",
+                placement === "sheet"
+                    ? // Its own sheet beside the review's: the window's 12px
+                      // above, below and to the right, the sidebar's material.
+                      cn(
+                          "my-3 mr-3 w-[var(--tr-chat-panel-width)] flex-none",
+                          LIQUID_GLASS_FLOAT_CLASS,
+                      )
+                    : // In place of the table, filling the row minus margins.
+                      cn("mx-3 mb-3 min-h-0 min-w-0 flex-1", LIQUID_GLASS_FLAT_CLASS),
                 "rounded-2xl",
-                LIQUID_GLASS_FLAT_CLASS,
                 "overflow-hidden",
             )}
         >
@@ -2363,7 +2417,7 @@ export function TRChatPanel({
                     isLoading={isLoading}
                     canSend={canSend}
                     hideAddDocButton
-                    hideWorkflowButton
+                    hideSkillButton
                     chatModel={currentChatModel}
                     chatReasoningLevel={currentChatReasoningLevel}
                     chatKey={

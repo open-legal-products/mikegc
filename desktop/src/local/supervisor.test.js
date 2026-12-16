@@ -22,8 +22,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // "still running" for a dead process, and Cmd+Q sat through the whole 10 s
 // deadline.
 test("hasExited is true for a child killed by a signal, not only for a clean exit code", async () => {
-  const killed = spawn("sleep", ["30"]);
-  const clean = spawn("sh", ["-c", "exit 3"]);
+  const killed = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  const clean = spawn(process.execPath, ["-e", "process.exit(3)"]);
   assert.equal(hasExited(killed), false, "a running child has not exited");
   killed.kill("SIGTERM");
   const deadline = Date.now() + 5_000;
@@ -42,7 +42,9 @@ test("hasExited is true for a child killed by a signal, not only for a clean exi
 // before, it returned while that step was still running, so the boot
 // rejected later, after the quit had moved on (shown as "Local mode failed
 // to start", or an unhandled rejection when nobody was listening yet).
-test("a stop during boot waits out the step in flight, which then spawns nothing", async (t) => {
+test("a stop during boot waits out the step in flight, which then spawns nothing", {
+  skip: process.platform === "win32" && "the bundled Postgres fixture needs a POSIX executable",
+}, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
   const pgBin = path.join(tmp, "resources", "local-stack", "bin", "pg", "bin");
   fs.mkdirSync(pgBin, { recursive: true });

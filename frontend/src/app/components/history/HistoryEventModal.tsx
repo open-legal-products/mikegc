@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { UserAvatar } from "@/app/components/ui/user-avatar";
 import { HistorySubjectIcon } from "./HistorySubjectIcon";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
-import { workflowDetailPath } from "@/app/components/workflows/workflowRoutes";
+import { skillDetailPath } from "@/app/components/skills/skillRoutes";
 import { PillButtonUI, pillButtonUIClassName } from "@mike/ui";
 import { ChevronDown } from "lucide-react";
 import { Modal } from "@/app/components/modals/Modal";
@@ -15,7 +15,7 @@ import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 import type { PanelDocument } from "@/app/components/shared/types";
 import {
   getDocument,
-  getWorkflow,
+  getSkill,
   openOrgPrivateContent,
   closeOrgPrivateContent,
   MikeApiError,
@@ -33,6 +33,7 @@ import {
   auditSubjectEmail,
   auditSummary,
   auditTimestamp,
+  auditWorkspace,
   SURFACE_LABELS,
 } from "./auditPresentation";
 
@@ -97,7 +98,6 @@ export function HistoryEventModal({
             version_id: loaded.current_version_id ?? undefined,
             version_number: loaded.active_version_number ?? undefined,
             metadata: [],
-            quotes: [],
           });
       })
       .catch((cause: unknown) => {
@@ -225,6 +225,7 @@ export function HistoryEventModal({
     subject.context !== (SURFACE_LABELS[event.surface ?? ""] ?? event.surface)
       ? [{ label: "Location", value: subject.context }]
       : []),
+    ...(personal ? [{ label: "Workspace", value: auditWorkspace(event) }] : []),
     { label: "When", value: auditTimestamp(event.created_at, true) },
     { label: "Status", value: auditLabel(event.status) },
     ...(privateAccess
@@ -233,7 +234,7 @@ export function HistoryEventModal({
     ...(event.surface
       ? [
           {
-            label: "Application",
+            label: "Feature",
             value: SURFACE_LABELS[event.surface] ?? auditLabel(event.surface),
           },
         ]
@@ -282,7 +283,7 @@ export function HistoryEventModal({
               : undefined
         }
         footerStatus={
-          !preview && (destination || privateAccess?.kind === "workflow") ? (
+          !preview && (destination || privateAccess?.kind === "skill") ? (
             privateAccess ? (
               <PillButtonUI
                 tone={documentId ? "white" : "black"}
@@ -291,14 +292,14 @@ export function HistoryEventModal({
                   void withAccess(async () => {
                     const href =
                       destination?.href ??
-                      workflowDetailPath(
-                        await getWorkflow(privateAccess.item_id),
+                      skillDetailPath(
+                        await getSkill(privateAccess.item_id),
                       );
                     if (mounted.current) router.push(href);
                   })
                 }
               >
-                {busy ? "Opening…" : (destination?.label ?? "Open workflow")}
+                {busy ? "Opening…" : (destination?.label ?? "Open skill")}
               </PillButtonUI>
             ) : destination ? (
               <Link

@@ -23,6 +23,15 @@ scroll extents. Upgrades must pass `SpreadsheetWorkbook.zoom.test.tsx` and
 `SpreadsheetView.session.test.tsx`, followed by a browser check of zoom and
 scrolling to the last row and column.
 
+Spreadsheet preview uses LuckyExcel for OOXML (`.xlsx`/`.xlsm`), not legacy
+BIFF `.xls` or encrypted OLE workbooks. Those sources remain downloadable;
+the viewer explains the limitation rather than pretending a rename converts
+them. Session tests also cover its 30-second pending-parser deadline,
+malformed callbacks, late results and unmount cleanup. Real-hook tests defer
+replacement fetches to verify that document/version/source-URL/refetch changes
+clear old bytes, errors and parser state immediately; same-source visibility
+and citation changes retain the session.
+
 Tests live next to the code they test (`*.test.ts` / `*.test.tsx`). Read a
 couple of the existing suites first (`src/app/lib/mikeApi.test.ts`,
 `src/app/hooks/useAssistantChat.sse.test.ts`) and match their conventions:
@@ -169,7 +178,7 @@ Per-file statement coverage of the gated lib layer from
 Global (lib layer): **99.81% statements / 97.09% branches / 100% functions /
 100% lines**. The only uncovered code is the dev-only logging branch and a
 couple of `?? null` default arms. `mikeApi.ts` now has a route/method/body
-assertion for every thin endpoint wrapper (folders, library, workflows, MCP
+assertion for every thin endpoint wrapper (folders, library, skills, MCP
 connectors, document versions) on top of the earlier plumbing, mapping, and
 streaming suites.
 
@@ -200,7 +209,7 @@ numbers. Size guess: S ≈ an hour, M ≈ an afternoon.
       "server-owned turns" block in `TRChatPanel.test.tsx` (Stop through the
       endpoint, reconnect with `from`, attach on open).
 - [x] `lib/mikeApi.ts` (rest) — the remaining thin wrappers: folders/library
-      moves, workflows share/hide, MCP connectors, document versions. Done as
+      moves, skills share/hide, MCP connectors, document versions. Done as
       a table-driven `it.each` suite of URL/method/body assertions. (M)
 - [ ] `hooks/useSelectedModel.ts` — model choice persistence and fallback to
       `DEFAULT_MODEL_ID` when the stored model is unavailable. (S)

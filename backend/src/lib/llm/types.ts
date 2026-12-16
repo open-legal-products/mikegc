@@ -72,13 +72,66 @@ export type StreamCallbacks = {
     onContentDelta?: (text: string) => void;
     /** Server-authored terminal warning, outside any hidden model citation block. */
     onStopNotice?: (text: string) => void;
+    /**
+     * The model began writing a tool call: its name is known, its arguments
+     * are still streaming. Not every provider reports this; `onToolCallStart`
+     * always follows with the same id once the call is complete.
+     */
+    onToolInputStart?: (call: { id: string; name: string }) => void;
     onToolCallStart?: (call: NormalizedToolCall) => void;
     onWebSearch?: (event: ProviderWebSearchEvent) => void;
-    /** Skipped when the provider reports no usage. */
+    /**
+     * Each step's tokens, once; skipped when the provider reports no usage.
+     * `finishReason` is the step's own, "follow-up" for the step a `followUp`
+     * runs after the finished answer, or "interrupted" for a step whose
+     * tools failed, paused or were stopped, which ends the turn.
+     */
     onUsage?: (usage: TokenUsage, finishReason: string) => void;
 };
 
-export type TokenUsage = { inputTokens: number; outputTokens: number };
+/** Where in the app a model call was made; recorded with its usage. */
+export const USAGE_SURFACES = [
+    "chat",
+    "project_chat",
+    "word_chat",
+    "tabular_chat",
+    "subagent",
+    "tabular_extract",
+    "tabular_prompt",
+    "playbook_review",
+    "playbook_import",
+    "memory",
+    "chat_title",
+    // MikeGC intake: the agent that triages a conversation, and a rule's
+    // preprocessing with the readiness check before it.
+    "intake_agent",
+    "intake_preprocess",
+] as const;
+
+export type UsageSurface = (typeof USAGE_SURFACES)[number];
+
+/**
+ * Who a model call's tokens are recorded against (lib/llm/usageRecorder).
+ * The public entry points (streamChatWithTools, completeText) require it, so
+ * a new call site cannot go unrecorded.
+ */
+export type UsageContext = {
+    /** Whoever caused the call; for a job, the person who started it. */
+    userId: string;
+    /**
+     * The workspace the work belongs to: an organization's id, or null (or
+     * the person's personal organization) for their Personal workspace.
+     */
+    orgId: string | null;
+    surface: UsageSurface;
+};
+
+export type TokenUsage = {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+};
 
 export type ProviderWebSearchEvent =
     | { kind: "search_started"; id: string; query?: string }
@@ -190,6 +243,8 @@ export type StreamChatParams = {
      * one-shot calls such as the memory curator.
      */
     conversationId?: string | null;
+    /** Length of the reusable source prefix in a single extraction message. */
+    sourcePrefixLength?: number;
     /**
      * Offer the provider's own web search tool, when the adapter has one, for
      * at most `maxSearches` searches in each request.
@@ -200,6 +255,32 @@ export type StreamChatParams = {
      * limit ends with an answer instead of an unanswered tool call.
      */
     finishWithoutToolsOnLastStep?: boolean;
+    /**
+     * Checked once, with the answer's text, when the model finishes on its
+     * own. A follow-up it returns runs one more step in the same
+     * conversation: `instruction` is sent as a user message and only `tool`
+     * runs. That step's text and reasoning are not shown or kept, since the
+     * answer has already been written.
+     */
+    followUp?: (answer: string) => StreamFollowUp | null;
+    /** Records the call's tokens against this person and workspace. */
+    usage?: UsageContext;
+};
+
+export type StreamFollowUp = { instruction: string; tool: string };
+
+/** A one-shot completion: one prompt, the model's text back. */
+export type CompleteProviderParams = {
+    model: string;
+    systemPrompt?: string;
+    user: string;
+    maxTokens?: number;
+    abortSignal?: AbortSignal;
+    apiKeys?: UserApiKeys;
+    /** Records the call's tokens against this person and workspace. */
+    usage?: UsageContext;
+    /** The completion's tokens, when the provider reports them. */
+    onUsage?: (usage: TokenUsage) => void;
 };
 
 export type StreamChatResult = {

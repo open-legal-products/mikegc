@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   getEffectiveApiKeys: vi.fn(),
   envApiKeys: vi.fn(),
   getPlaybook: vi.fn(),
-  getWorkflowDetail: vi.fn(),
+  getSkillDetail: vi.fn(),
   PlaybookRequestError: class extends Error {},
   userId: "",
 }));
@@ -23,8 +23,8 @@ vi.mock("../../playbooks/playbooks.service", () => ({
   playbookFindingEdits: vi.fn(),
   reviewWithPlaybook: vi.fn(),
 }));
-vi.mock("../../workflows/workflows.service", () => ({
-  getWorkflowDetail: mocks.getWorkflowDetail,
+vi.mock("../../skills/skills.service", () => ({
+  getSkillDetail: mocks.getSkillDetail,
 }));
 vi.mock("../../../lib/providerCredentials/index", () => ({
   getEffectiveApiKeys: mocks.getEffectiveApiKeys,
@@ -467,6 +467,17 @@ describe("the intake mailbox", () => {
     expect(result).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/tenant ID, client ID and secret/) });
     expect(row().email_provider).toBeNull();
   });
+  it("refuses an overlong address before matching it against the address pattern", async () => {
+    // The pattern backtracks over a long run of dots that ends in a second
+    // "@": about 13 seconds for this value, during which nothing else runs.
+    const started = performance.now();
+    const result = await connectIntakeMailbox(memory.db, scope(owner), {
+      provider: "gmail",
+      mailbox: `a@${".".repeat(100_000)}@`,
+    });
+    expect(result).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/intake address/) });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
   it("connects Google Workspace from the mailbox's current history, with the deployment's service account", async () => {
     // Neither the organization nor the deployment has a service account.
     expect(
@@ -535,6 +546,53 @@ describe("the intake mailbox", () => {
       ok: true,
       data: { email: { gmail: { client_id: null, deployment_key: false } } },
     });
+  });
+  it("refuses the shared account by default, and stops a connected mailbox's test email once its grant goes", async () => {
+    process.env.INTAKE_GMAIL_SERVICE_ACCOUNT_KEY = JSON.stringify({
+      client_email: "mikegc@project.iam.gserviceaccount.com",
+      private_key: "-----BEGIN PRIVATE KEY-----",
+      client_id: "1234567890",
+    });
+    // The key alone grants nobody: the list is unset.
+    mocks.gmailProfile.mockResolvedValue({ emailAddress: "intake@firm.test", historyId: "9001" });
+    expect(
+      await connectIntakeMailbox(memory.db, scope(owner), { provider: "gmail", mailbox: "intake@firm.test" }),
+    ).toMatchObject({ ok: false, kind: "validation", detail: expect.stringMatching(/own service account/) });
+    expect(mocks.gmailProfile).not.toHaveBeenCalled();
+    expect(await getIntakeAutomation(memory.db, scope(owner))).toMatchObject({
+      ok: true,
+      data: { email: { gmail: { client_id: null, deployment_key: false } } },
+    });
+    // Granted, it connects; an address in different case is the same mailbox.
+    process.env.INTAKE_GMAIL_SHARED_MAILBOXES = `${org.toUpperCase()}=Intake@Firm.test`;
+    expect(
+      await connectIntakeMailbox(
+        memory.db,
+        { ...scope(owner), userEmail: "olive@firm.test" },
+        { provider: "gmail", mailbox: "intake@firm.test" },
+      ),
+    ).toMatchObject({ ok: true });
+    expect(row()).toMatchObject({ email_provider: "gmail", email_mailbox: "intake@firm.test" });
+    // Moving it to an address the grant doesn't cover is refused, and the
+    // connected mailbox stays as it was.
+    mocks.gmailProfile.mockClear();
+    expect(
+      await connectIntakeMailbox(memory.db, scope(owner), { provider: "gmail", mailbox: "ceo@firm.test" }),
+    ).toMatchObject({ ok: false, kind: "validation" });
+    expect(mocks.gmailProfile).not.toHaveBeenCalled();
+    expect(row().email_mailbox).toBe("intake@firm.test");
+    // The grant withdrawn: the saved mailbox can no longer send, even a test.
+    mocks.gmailSendTest.mockClear();
+    delete process.env.INTAKE_GMAIL_SHARED_MAILBOXES;
+    expect(
+      await sendIntakeMailboxTest(memory.db, { ...scope(owner), userEmail: "olive@firm.test" }),
+    ).toMatchObject({ ok: false });
+    expect(mocks.gmailSendTest).not.toHaveBeenCalled();
+    // Restored, it sends again without reconnecting.
+    process.env.INTAKE_GMAIL_SHARED_MAILBOXES = `${org}=@firm.test`;
+    expect(
+      await sendIntakeMailboxTest(memory.db, { ...scope(owner), userEmail: "olive@firm.test" }),
+    ).toEqual({ ok: true, data: { sent_to: "olive@firm.test" } });
   });
   it("ends the Outlook subscription when the mailbox moves to Google Workspace", async () => {
     await getIntakeAutomation(memory.db, scope(owner));
@@ -912,26 +970,26 @@ describe("other settings", () => {
     await updateIntakeAutomation(memory.db, scope(owner), { rules: [] });
     expect(memory.rows("intake_assignment_rules")).toEqual([]);
   });
-  it("saves each rule's preprocessing, if the admin saving can open its workflow or playbook", async () => {
+  it("saves each rule's preprocessing, if the admin saving can open its skill or playbook", async () => {
     mocks.getPlaybook.mockImplementation(async (userId: string, id: string) => {
       if (id === "pb-1" && userId === owner) return { name: "NDA playbook" };
       throw new mocks.PlaybookRequestError("Playbook not found.");
     });
-    mocks.getWorkflowDetail.mockImplementation(
-      async (_db: unknown, { workflowId }: { workflowId: string }) =>
-        workflowId === "wf-1"
+    mocks.getSkillDetail.mockImplementation(
+      async (_db: unknown, { skillId }: { skillId: string }) =>
+        skillId === "wf-1"
           ? { ok: true, body: { metadata: { title: "Answer questions", type: "assistant" }, skill_md: "Answer." } }
-          : workflowId === "wf-table"
+          : skillId === "wf-table"
             ? { ok: true, body: { metadata: { title: "Extract", type: "tabular" } } }
             : { ok: false },
     );
-    const withRef = (kind: "workflow" | "playbook", id: string) =>
+    const withRef = (kind: "skill" | "playbook", id: string) =>
       rule("NDAs", member, { preprocess: true, preprocess_with: { kind, id } });
     for (const [bad, message] of [
       [withRef("playbook", "pb-hidden"), /playbook you can open/],
-      [withRef("workflow", "wf-missing"), /assistant workflow you can open/],
-      // A tabular workflow has no instructions to follow.
-      [withRef("workflow", "wf-table"), /assistant workflow you can open/],
+      [withRef("skill", "wf-missing"), /assistant skill you can open/],
+      // A tabular skill has no instructions to follow.
+      [withRef("skill", "wf-table"), /assistant skill you can open/],
     ] as const)
       expect(
         await updateIntakeAutomation(memory.db, scope(owner), { rules: [bad] }),
@@ -943,7 +1001,7 @@ describe("other settings", () => {
         withRef("playbook", "pb-1"),
         rule("Employment", admin, {
           preprocess: true,
-          preprocess_with: { kind: "workflow", id: "wf-1", name: "ignored" },
+          preprocess_with: { kind: "skill", id: "wf-1", name: "ignored" },
         }),
         // Preprocessing on with nothing to follow answers in general terms.
         rule("Anything else", admin, { preprocess: true }),
@@ -956,7 +1014,7 @@ describe("other settings", () => {
       }),
       rule("Employment", admin, {
         preprocess: true,
-        preprocess_with: { kind: "workflow", id: "wf-1", name: "Answer questions" },
+        preprocess_with: { kind: "skill", id: "wf-1", name: "Answer questions" },
       }),
       rule("Anything else", admin, { preprocess: true }),
     ]);

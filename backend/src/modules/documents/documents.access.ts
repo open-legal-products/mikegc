@@ -16,11 +16,11 @@ type DocRow = {
     user_id: string | null;
     project_id: string | null;
     org_id?: string | null;
-    // Workflow-scoped documents are reachable through workflow_shares rather
+    // Skill-scoped documents are reachable through skill_shares rather
     // than project sharing, so every access-checked select carries this
     // column: ensureDocAccess consults it, and the version/edit guards
     // combine it with the returned `canEdit`.
-    workflow_id?: string | null;
+    skill_id?: string | null;
     current_version_id?: string | null;
     archived_at?: string | null;
     // Also always selected: an intake attachment's uploader is not its Owner
@@ -28,7 +28,7 @@ type DocRow = {
     library_kind?: string | null;
 };
 
-const ACCESS_COLUMNS = "id, user_id, project_id, org_id, workflow_id, library_kind";
+const ACCESS_COLUMNS = "id, user_id, project_id, org_id, skill_id, library_kind";
 
 /** A caller's own column list, plus `library_kind` when it is missing. */
 function withLibraryKind(select: string): string {
@@ -82,7 +82,7 @@ export async function ensureDocumentAccess(
  *
  * Two conditions, both required. The operation is authorship-scoped
  * (creatorScopedAllowed: the creator, or the container's Owners once the
- * creator's account is gone; workflow documents are managed at the workflow
+ * creator's account is gone; skill documents are managed at the skill
  * share's edit tier instead). AND the caller must still hold content.edit
  * where the document lives now: being the author is provenance, not standing,
  * so a creator whose project role was reduced to Viewer has lost the right to
@@ -90,10 +90,10 @@ export async function ensureDocumentAccess(
  */
 export function canManageDocument(
     access: { isCreator: boolean; projectRole: ProjectRole },
-    doc: { user_id: string | null; workflow_id?: string | null },
+    doc: { user_id: string | null; skill_id?: string | null },
 ): boolean {
     if (!can(access.projectRole, "content.edit")) return false;
-    return creatorScopedAllowed(access, doc.user_id) || !!doc.workflow_id;
+    return creatorScopedAllowed(access, doc.user_id) || !!doc.skill_id;
 }
 
 /**

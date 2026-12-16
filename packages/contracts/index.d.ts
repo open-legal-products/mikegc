@@ -7,6 +7,10 @@ export type TabularReviewHistoryStatus = {
   id: string;
   is_running: boolean;
   is_complete: boolean;
+  updated_at?: string;
+  title?: string | null;
+  project_id?: string | null;
+  org_id?: string | null;
 };
 
 export type SourceDocumentType =
@@ -14,7 +18,8 @@ export type SourceDocumentType =
   | "pdf"
   | "spreadsheet"
   | "case"
-  | "legislation";
+  | "legislation"
+  | "legal_research";
 
 export type SourceDocumentMetadata = {
   label: string;
@@ -22,11 +27,10 @@ export type SourceDocumentMetadata = {
   format?: "date";
 };
 
+/** Rendered as icon-only controls whose names are fixed per `type`. */
 export type SourceDocumentAction = {
   type: "download" | "link";
   url: string;
-  label: string;
-  title?: string;
 };
 
 export type SourceDocumentQuote = {
@@ -57,9 +61,18 @@ export type SourceDocument = {
   document_id: string;
   title: string;
   type: SourceDocumentType;
+  /**
+   * The source provider that issued the document (`courtlistener`,
+   * `legal_data_hunter`), when it was read from a provider rather than
+   * uploaded. Absent on uploads and on documents saved before this field.
+   */
+  provider?: string;
+  /** How the provider's quotes were verified; drives how the panel highlights them. */
+  quote_verification?: "exact" | "fuzzy";
   metadata: SourceDocumentMetadata[];
   actions?: SourceDocumentAction[];
-  quotes: SourceDocumentQuote[];
+  /** The passage the citation the document came with quotes. */
+  quote?: SourceDocumentQuote;
   subdocuments?: SourceSubdocument[];
   version_id?: string | null;
   version_number?: number | null;
@@ -223,6 +236,113 @@ export type EditAnnotation = {
   context_after: string;
   reason?: string;
   status: "pending" | "accepted" | "rejected";
+  /**
+   * What the change does. Absent means a text substitution, which is all an
+   * event stored before this field existed can be.
+   */
+  op?: EditOperation;
+  /**
+   * Every revision id the change carries in the file: a paragraph's words and
+   * its mark, or both halves of a substitution. `del_w_id` / `ins_w_id` name
+   * one of them each.
+   */
+  w_ids?: string[];
+  /** The words a `format` change restyles. */
+  target_text?: string;
+  /** The formatting a `format` change applies. */
+  font?: EditFont;
+};
+
+export type EditOperation =
+  | "replace"
+  | "insert_paragraph"
+  | "delete_paragraph"
+  | "format";
+
+/** Character formatting an edit authors. Only the fields present are written. */
+export type EditFont = {
+  family?: string;
+  /** Points. */
+  size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+};
+
+/** Paragraph-level formatting copied onto a new paragraph. Distances are in points. */
+export type EditParagraphFormat = {
+  /** A paragraph style name the document already defines. */
+  style?: string;
+  alignment?: "Left" | "Centered" | "Right" | "Justified";
+  firstLineIndent?: number;
+  leftIndent?: number;
+  rightIndent?: number;
+  lineSpacing?: number;
+  spaceBefore?: number;
+  spaceAfter?: number;
+};
+
+/**
+ * One write of an assistant edit, addressed by the position of a paragraph
+ * among the body's paragraphs when the step runs, and by the editor engine's
+ * model offsets within it.
+ */
+export type DocEditReplayStep =
+  | { op: "text"; para: number; start: number; end: number; text: string }
+  | {
+      op: "format";
+      para: number;
+      start: number;
+      end: number;
+      /** The whole paragraph, mark included. */
+      whole: boolean;
+      font: EditFont;
+    }
+  | {
+      op: "insert_paragraph";
+      para: number;
+      where: "before" | "after";
+      text: string;
+    }
+  /** A new paragraph given another paragraph's style, spacing and indents. */
+  | { op: "paragraph_format"; para: number; format: EditParagraphFormat }
+  /** A new paragraph put into a list at a level, or (null) taken out of one. */
+  | { op: "list"; para: number; listId: number | null; level: number }
+  | { op: "delete_paragraph"; para: number }
+  | {
+      /**
+       * A run of whole paragraphs struck as one deletion, from the start of
+       * `para` to the start (or, with nothing after it, the end) of `endPara`.
+       */
+      op: "delete_span";
+      para: number;
+      endPara: number;
+      end: "start" | "end";
+    }
+  | {
+      /** A pending revision the edit ran into, accepted first. */
+      op: "accept";
+      startPara: number;
+      start: number;
+      endPara: number;
+      end: number;
+      kind: string;
+    };
+
+/**
+ * How an editor that has the edited document open can make the same change in
+ * its own session, so the edit joins the reader's undo history. Valid only
+ * against bytes whose SHA-256 is `base_sha256`; the server's copy of the
+ * result hashes to `result_sha256`.
+ */
+export type DocEditReplay = {
+  base_sha256: string;
+  result_sha256: string;
+  /** The author the revisions are recorded under. */
+  author: string;
+  /** SHA-256 of the body's all-markup text after the last step. */
+  text_digest: string;
+  steps: DocEditReplayStep[];
 };
 
 export type CourtlistenerToolEvent =
@@ -339,7 +459,10 @@ export type WebToolEvent =
       error?: string;
       error_code?: WebToolErrorCode;
     }
-  /** Pages the answer cites, as reported by the model provider. */
+  /**
+   * Pages the answer cites, as reported by the model provider. No longer
+   * produced; answers saved before then still carry it.
+   */
   | { type: "web_sources"; sources: WebSource[] };
 
 export type DelegationEffort = "quick" | "standard" | "deep";
@@ -385,7 +508,7 @@ export type ResponseDetailsEvent = {
   type: "response_details";
   model: string;
   reasoning?: string;
-  usage?: { input_tokens: number; output_tokens: number };
+  usage?: { input_tokens: number; output_tokens: number; cache_read_tokens?: number; cache_write_tokens?: number };
 };
 
 export type DocumentSearchErrorCode =
@@ -442,9 +565,31 @@ export type IntakeActionEvent = {
   note?: string;
 };
 
+/**
+ * One cite_sources call: the citations the answer recorded before it was
+ * written. The citations themselves travel on the answer's citations.
+ */
+export type CitationsRecordedEvent = {
+  type: "citations_recorded";
+  /** Previously recorded refs this call removed. */
+  removed_refs?: number[];
+  /** The refs this call recorded, in ref order. */
+  refs: number[];
+  /**
+   * What those refs cite, once each: a document's filename or a case's name,
+   * its type, and the first ref citing it (whose citation opens it).
+   */
+  sources: { name: string; type: SourceDocumentType; ref: number }[];
+  /** Quotes the check could not find in their source. */
+  quotes_not_found: number;
+  /** Entries the call refused (unknown document, malformed entry). */
+  rejected: number;
+};
+
 export type AssistantEvent =
   | TextCardEvent
   | IntakeActionEvent
+  | CitationsRecordedEvent
   | DocumentSearchEvent
   | { type: "reasoning"; text: string }
   | AskInputsEvent
@@ -457,6 +602,11 @@ export type AssistantEvent =
       author_user_id?: string;
       /** Immutable evidence time used by memory wipe/enable cutoffs. */
       recorded_at?: string;
+      /**
+       * The documents picked in answer, kept so later turns in the chat can
+       * still read them. Each is checked for access when a turn loads it.
+       */
+      document_ids?: string[];
     }
   | {
       type: "doc_read";
@@ -464,6 +614,11 @@ export type AssistantEvent =
       document_id?: string;
       version_id?: string | null;
       version_number?: number | null;
+      /**
+       * Read by a run_script script, not by the model: the model saw only
+       * what the script returned, never this document's text.
+       */
+      by_script?: true;
     }
   | {
       type: "doc_find";
@@ -494,7 +649,7 @@ export type AssistantEvent =
         version_id: string;
       }[];
     }
-  | { type: "workflow_applied"; workflow_id: string; title: string }
+  | { type: "skill_applied"; skill_id: string; title: string }
   | {
       type: "doc_edited";
       filename: string;
@@ -504,6 +659,11 @@ export type AssistantEvent =
       version_number: number | null;
       download_url: string;
       annotations: EditAnnotation[];
+      /**
+       * Sent on the live stream only, never stored: it describes one moment
+       * of the document and is useless once anything else has changed it.
+       */
+      replay?: DocEditReplay;
     }
   | CaseCitationEvent
   | CourtlistenerToolEvent
@@ -541,6 +701,9 @@ export type AssistantEvent =
       /**
        * Machine-readable cause, when the client can offer a specific remedy.
        * "invalid_api_key": the provider rejected the caller's key.
+       * "provider_account_refused": the provider refused the account behind
+       * a key the user or their organization owns (out of credits, a model
+       * or plan it lacks); only that owner can fix it.
        */
       code?: AssistantErrorCode;
       /**
@@ -553,7 +716,7 @@ export type AssistantEvent =
       reporting_owner?: ReportingOwner;
     };
 
-export type AssistantErrorCode = "invalid_api_key";
+export type AssistantErrorCode = "invalid_api_key" | "provider_account_refused";
 
 export type WordEditApplyMode = "direct" | "approval";
 
@@ -674,15 +837,15 @@ export interface OrgMemberHandover {
     sharedReviews: number;
     sharedDocuments: number;
     projects: { id: string; title: string }[];
-    workflows: { id: string; title: string }[];
+    skills: { id: string; title: string }[];
     privateProjects: number;
-    privateWorkflows: number;
+    privateSkills: number;
     chats: number;
     reviews: number;
     documents: number;
 }
 
-export type OrgPrivateContentKind = "project" | "workflow" | "chat" | "tabular_review" | "document";
+export type OrgPrivateContentKind = "project" | "skill" | "chat" | "tabular_review" | "document";
 export interface OrgPrivateContentItem {
     kind: OrgPrivateContentKind;
     item_id: string;
@@ -700,7 +863,7 @@ export interface OrgPrivateContentPage {
 /** Owner-only recovery list; these items are excluded from normal access. */
 export interface OrgDepartureArchive {
     id: string;
-    kind: "project" | "workflow" | "chat" | "tabular_review" | "document";
+    kind: "project" | "skill" | "chat" | "tabular_review" | "document";
     item_id: string;
     title: string;
     archived_at: string;
@@ -712,7 +875,7 @@ export interface OrgDepartureArchivePage {
 }
 /** An archived item as the Departed members view lists it. */
 export interface OrgDepartureItem extends OrgDepartureArchive {
-    /** What a project or workflow holds; absent for the other kinds. */
+    /** What a project or skill holds; absent for the other kinds. */
     contents?: { documents: number; chats: number; tabular_reviews: number };
 }
 /** The archived work one member left behind when they departed. */
@@ -803,7 +966,7 @@ export type IntakeSource = "manual" | "slack" | "outlook" | "gmail" | "teams";
 export type IntakeChannel = "slack" | "outlook" | "gmail" | "teams";
 /**
  * Which question MikeGC is waiting on the requester to answer: what it needs
- * to choose a triage rule, or what the rule's playbook or workflow needs.
+ * to choose a triage rule, or what the rule's playbook or skill needs.
  */
 export type IntakeClarifyStage = "rule" | "readiness";
 /** The thread a request came from, where messages to the requester go. */
@@ -1064,12 +1227,12 @@ export interface IntakeAssignmentRule {
    * Word documents with tracked changes.
    */
   preprocess: boolean;
-  /** The workflow or playbook preprocessing follows; null for neither. */
+  /** The skill or playbook preprocessing follows; null for neither. */
   preprocess_with: IntakePreprocessRule | null;
 }
-/** A workflow or playbook that preprocessing follows. */
+/** A skill or playbook that preprocessing follows. */
 export interface IntakePreprocessRule {
-  kind: "workflow" | "playbook";
+  kind: "skill" | "playbook";
   id: string;
   /**
    * Its name, as whoever is reading can see it; null when they cannot open
@@ -1162,6 +1325,59 @@ export interface IntakeCommand {
   /** Resolve with send_to_requester: the reply sent, apart from the resolution, which stays in the app. */
   reply?: string;
 }
+// ---------------------------------------------------------------------------
+// GET /usage: model usage on API keys
+// ---------------------------------------------------------------------------
+
+/** Requests and tokens in one group of usage, with an estimate at list price. */
+export type ApiKeyUsageRow = {
+  /** The group: a UTC day (YYYY-MM-DD), model id, provider, key source, feature or user id. */
+  key: string;
+  /** How the group is named on the page. */
+  label: string;
+  requests: number;
+  /** Input tokens not read from or written to a provider's cache. */
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /**
+   * What the priced part of the usage costs at the providers' list prices,
+   * in micro-dollars (millionths of a US dollar); null when none of it is
+   * on a model with a known price. An estimate: the key's provider bills it.
+   */
+  cost_micros: number | null;
+  /**
+   * True when part of the usage is on a model with no known price, which
+   * `cost_micros` then leaves out: the amount is a floor, not the whole.
+   */
+  cost_partial: boolean;
+};
+
+export type ApiKeyUsageMemberRow = ApiKeyUsageRow & {
+  user_id: string;
+  email: string | null;
+};
+
+export type ApiKeyUsage = {
+  /** The organization the usage is in; null for the Personal workspace. */
+  org_id: string | null;
+  /** True when only the caller's own usage is included (a plain member). */
+  own_only: boolean;
+  /** Start of the range, inclusive (a UTC midnight, ISO 8601). */
+  from: string;
+  /** End of the range, exclusive. */
+  to: string;
+  totals: ApiKeyUsageRow;
+  by_day: ApiKeyUsageRow[];
+  by_model: ApiKeyUsageRow[];
+  by_provider: ApiKeyUsageRow[];
+  /** Whose key: "user", "org" or "env" (the deployment's). */
+  by_key_source: ApiKeyUsageRow[];
+  by_feature: ApiKeyUsageRow[];
+  /** Empty in Personal and for a plain member. */
+  by_member: ApiKeyUsageMemberRow[];
+};
 
 /** Serialized status returned by the authenticated durable-export endpoint. */
 export type UserExportStatus =

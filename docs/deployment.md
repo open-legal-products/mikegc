@@ -3,6 +3,9 @@
 Use this path when connecting Mike to managed Supabase and S3-compatible
 storage instead of the infrastructure bundled with Docker Compose.
 
+To run everything on Vercel with a Marketplace Supabase project instead, see
+[Deploy on Vercel](vercel.md).
+
 ## Prerequisites
 
 - Node.js 22.19 or newer. The backend's HTTP client (undici 8) needs it;
@@ -144,9 +147,52 @@ the variable; generate a real value for each and restart:
 openssl rand -hex 32   # once per variable
 ```
 
-Both variables may also be left unset: the download and API-key features then
-fail on first use, as before. Plan for these effects when replacing existing
-secrets; changing the environment does not re-encrypt stored credentials:
+Releases after v2.1.0 add two more startup checks, applied only with
+`NODE_ENV=production`. Outside production nothing changes: the two secrets may
+be left unset (the download and API-key features then fail on first use), and
+the local demo keys are accepted. A production deployment is affected when:
+
+- `DOWNLOAD_SIGNING_SECRET` or `USER_API_KEYS_ENCRYPTION_SECRET` is unset or
+  empty. Older versions booted and then failed every download link and every
+  saved provider, connector or Google credential. The backend now refuses to
+  start with `<VARIABLE> is required in production`. Generate each value with
+  `openssl rand -hex 32` before upgrading.
+- `SUPABASE_SECRET_KEY`, `SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY`
+  holds one of Supabase's published demo keys (the anon and service_role JWTs
+  that `docker-compose.yml` and `supabase start` ship, signed with a publicly
+  known JWT secret, so anyone who can reach the Supabase gateway can mint a
+  service_role token). The backend refuses to start with `<VARIABLE> is a
+  published Supabase demo key`. A hosted Supabase project already has its own
+  keys; use them. The bundled Compose Supabase only has the demo keys, so
+  before upgrading give it its own JWT secret and keys:
+
+  1. Generate a JWT secret and mint anon and service_role keys signed with it
+     (any HS256 JWT tool works; this uses Node only):
+
+     ```bash
+     node -e '
+     const c = require("crypto"), s = c.randomBytes(32).toString("hex");
+     const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+     const now = Math.floor(Date.now() / 1000);
+     const key = (role) => {
+       const h = b({ alg: "HS256", typ: "JWT" });
+       const p = b({ iss: "supabase", role, iat: now, exp: now + 10 * 365 * 86400 });
+       return `${h}.${p}.${c.createHmac("sha256", s).update(`${h}.${p}`).digest("base64url")}`;
+     };
+     console.log(`JWT_SECRET=${s}\nSUPABASE_PUBLISHABLE_KEY=${key("anon")}\nSUPABASE_SECRET_KEY=${key("service_role")}`);'
+     ```
+
+  2. Replace the demo value of `JWT_SECRET`, `GOTRUE_JWT_SECRET` and
+     `PGRST_JWT_SECRET` in `docker-compose.yml` with the new secret (all three
+     must match).
+  3. Put the two keys in the compose-root `.env`, which the backend and
+     `skill-sync` read in place of their demo defaults.
+  4. Restart the stack. Access tokens issued under the old secret stop
+     validating, so users may have to sign in again; stored data is
+     unaffected.
+
+Plan for these effects when replacing existing secrets; changing the
+environment does not re-encrypt stored credentials:
 
 - Changing `USER_API_KEYS_ENCRYPTION_SECRET` makes stored personal and
   organization provider credentials unreadable. Users must re-enter their
@@ -178,12 +224,12 @@ existing installation in this order:
    `get_projects_overview` argument. Starting the new backend before these
    migrations makes those requests fail.
 3. Reload the PostgREST schema cache after the migrations (`notify pgrst,
-   'reload schema';` in SQL), run the workflow sync release job described
+   'reload schema';` in SQL), run the skill sync release job described
    below, and deploy the backend and any separate workers.
 4. Deploy the frontend and Word add-in. Check project-directory search,
    document conversion completion, and reopening an existing Word chat.
 
-Compose's `db-init` and `workflow-sync` dependencies perform the database and
+Compose's `db-init` and `skill-sync` dependencies perform the database and
 catalog steps before starting the backend. Manual or independently hosted
 components need the same ordering. A new frontend can poll an older backend
 using individual document reads when its batch endpoint is unavailable.
@@ -204,6 +250,72 @@ new add-in can read those databases in place, but a rollback to a released
 v4-only bundle cannot. Keep a compatible add-in build for those devices.
 Do not clear browser/add-in storage to resolve a version error: device-only
 chats have no durable server copy.
+
+### Playbook review publication upgrade
+
+`20261107_01_playbook_review_publication.sql` adds atomic publication of a
+review's document version, tracked edits and saved findings. Before deploying
+its backend, stop accepting new playbook reviews and let old in-flight reviews
+finish. Apply the migration, reload the PostgREST schema cache, and replace
+**all** API and worker processes before accepting reviews again. The old
+publisher bypasses the new transaction, so a mixed-version rolling deployment
+does not provide this guarantee. Backend rollback restores that older behavior.
+
+The migration does not reconstruct edits orphaned by an older interrupted
+review: those versions lack the provenance needed to recover the exact findings.
+An upload the database answered as unpublished is deleted; one whose
+publication outcome is unknown (a lost response or timeout) is kept and may
+remain an unreferenced object. Never remove an object merely because a review
+row is missing after a timeout: history can be deleted after a successful
+publication while its document version stays.
+
+### Workflows renamed to skills
+
+`20261210_02_rename_workflows_to_skills.sql` renames the workflow tables,
+columns and functions to their skill names (`workflows` becomes `skills`,
+`workflow_id` becomes `skill_id`, and so on) and converts the stored values
+that used the old name. The backend before this release cannot find its tables
+once the migration has run, and the backend from this release cannot find them
+before it, so this upgrade is not a rolling one: stop the API and worker
+processes, apply the migration, reload the PostgREST schema cache, then start
+the new backend, frontend and Word add-in together. A backend rollback needs a
+database restore; take the backup first.
+
+The migration rewrites saved answers that applied a workflow, so on a large
+`chat_messages` table it runs for as long as one pass over that table takes.
+
+`20261212_01_intake_after_skills_rename.sql` is MikeGC's half of the same
+upgrade and runs straight after it. The rename re-creates functions that
+carry intake rules here, and leaves intake's own objects on the old names; this
+migration puts the intake rules back and stores a rule's preprocessing kind as
+`skill` instead of `workflow`. MikeGC's copy of `20261210_02` differs from
+upstream Mike's in one line: it keeps `intake_attachment` among the document
+kinds, without which it fails on a database that holds an intake attachment.
+
+What changes for an operator:
+
+- The API paths are `/skills` and `/skill-addons`. The web app redirects
+  `/workflows` pages to `/skills`.
+- The release job is `npm run sync:skills`, and the Compose service is
+  `skill-sync`. `npm run sync:workflows` still runs the same job.
+- `WORKFLOW_CONTRIBUTIONS_ENABLED` and
+  `NEXT_PUBLIC_WORKFLOW_CONTRIBUTIONS_ENABLED` are now
+  `SKILL_CONTRIBUTIONS_ENABLED` and `NEXT_PUBLIC_SKILL_CONTRIBUTIONS_ENABLED`.
+  The old names are read when the new ones are unset.
+- The catalog repository is now
+  [`open-legal-products/mikegc-skills`](https://github.com/open-legal-products/mikegc-skills);
+  it was named `mikegc-workflows`. A deployment that names
+  `open-legal-products/mikegc-workflows` in its settings should change the
+  value: the earlier name resolves only while GitHub redirects it. The folders
+  inside the repository (`assistant-workflows/`, `tabular-review-workflows/`)
+  keep their names.
+- `MIKE_WORKFLOWS_REPOSITORY`, `MIKE_WORKFLOWS_REF` and
+  `MIKE_WORKFLOWS_GITHUB_TOKEN` are now `MIKE_SKILLS_REPOSITORY`,
+  `MIKE_SKILLS_REF` and `MIKE_SKILLS_GITHUB_TOKEN`. The old names are read
+  when the new ones are unset. A new name that is set wins, so a pinned
+  `MIKE_WORKFLOWS_REF` stops applying once `MIKE_SKILLS_REF` is set.
+- Object-storage keys under `workflow-references/` and `mike-workflows/` are
+  unchanged.
 
 ### Adopting the ledger on an older deployment
 
@@ -283,21 +395,29 @@ add them to the organization) if they should still have it, and otherwise do
 nothing. The table is a record, not a queue — nothing reads it, and rows may
 be deleted once every recipient has been dealt with.
 
-Apply the workflow catalog migration before deploying the matching backend
+Apply the skill catalog migration before deploying the matching backend
 release, then run the dedicated ingestion job from the built backend artifact:
 
 ```bash
 cd backend
-npm run sync:workflows
+npm run sync:skills
 ```
 
-The job resolves `MIKE_WORKFLOWS_REF`, downloads and validates the raw
-`open-legal-products/mikegc-workflows` archive, uploads reference assets to the
+The job resolves `MIKE_SKILLS_REF`, downloads and validates the raw
+`open-legal-products/mikegc-skills` archive, uploads reference assets to the
 configured S3-compatible storage, and transactionally replaces the active
-`mike_workflows` catalog. Temporary archive and JSON files are deleted when the
+`mike_skills` catalog. Temporary archive and JSON files are deleted when the
 job exits. Run this as a release job before directing traffic to the new
 backend; backend startup itself only reads the database. Docker Compose runs
 this sequence automatically for local/self-hosted deployments.
+
+The commit lookup uses GitHub's REST API, which allows 60 anonymous requests
+an hour per source address. Set `MIKE_SKILLS_GITHUB_TOKEN` (a token with no
+scopes is enough) when the job reports that the limit is exhausted. If GitHub
+refuses, cannot be reached, or cuts a response off after answering, and
+`mike_skills` already holds active skills, the job keeps them, logs a
+warning and exits 0, so the backend starts on the previous catalog. On a first
+install, with no active skills, the job still fails.
 
 ## Document parsing resources
 
@@ -321,7 +441,8 @@ admission slot instead of holding it indefinitely.
 Generic job concurrency does not create more parser slots.
 
 Linux requires `prlimit` (util-linux), installed by Docker and Nixpacks. Missing
-`prlimit` fails extraction. Defaults:
+`prlimit` fails extraction; the backend and worker log a warning at startup when
+it is not on `PATH`. Defaults:
 
 | Limit | Setting |
 | --- | --- |
@@ -340,6 +461,53 @@ memory/time limits; there is no separate ZIP preflight.
 The deadline covers parsing, not storage/database I/O. No new migration is
 needed beyond #721's `20261027_01_document_text_failed_jobs.sql`.
 `EXTRACTION_ISOLATION=off` bypasses subprocess protection for tests/emergencies.
+
+### The parser's own user
+
+The parser runs files from users and the web through PDF, Office and
+LibreOffice code. Its environment is emptied, but on Linux a process can read
+the environment of any process running as the same user from
+`/proc/<pid>/environ`, so a parser running as the backend's user could read
+the backend's secrets. `EXTRACTION_USER_ID` names the numeric user (and group)
+id the parser runs as instead; it owns only its scratch directory.
+
+| Deployment | What to do |
+| --- | --- |
+| Backend Docker image (Cloudflare, Compose, Vercel) | Nothing. The image runs the backend as root, creates `mike-parser` (10001) and sets `EXTRACTION_USER_ID=10001`. |
+| Your own image or a Linux host, backend as root | Create an unprivileged user and group with the same id, and set `EXTRACTION_USER_ID` to it. |
+| Backend not running as root | Leave it unset: only root can start a process as another user, so extraction fails when it is set. The parser then shares the backend's user and can read its environment; to close that, run the backend as root with a parser user. |
+
+The backend and worker log a warning at startup when the parser would run as
+root, when `EXTRACTION_USER_ID` is not a numeric id other than 0, and when it
+is set but the backend is not root.
+
+LibreOffice conversions follow the same rule wherever they start (upload
+processing, previews, generated files). `soffice` gets an environment built
+from a short allowlist with no application variable in it, runs as the parser
+user when the backend is root, uses a throwaway profile that refuses linked
+content, macros and HTTP(S), and works in a scratch directory that is removed
+afterwards. The backend reads what a file is from its bytes and names the
+importer; a file that is not Word, PowerPoint or RTF is not given to
+LibreOffice, so it is stored without a PDF rendition. Word and PowerPoint
+files of every generation back to Word 2 and PowerPoint 4 are recognised.
+A web page, plain text, Word 2003 XML or OpenDocument file saved under a
+`.doc` or `.ppt` name is not, and gets no rendition.
+
+A document can still make LibreOffice open a local file, so the backend image
+also confines it. `SOFFICE_JAIL_DIR` (set by the image to
+`/opt/mike-soffice-jail`) names a directory holding hard links to the system
+files LibreOffice needs and nothing of the application's; each conversion
+runs under `chroot` in it, with its scratch directory in the jail's `/tmp`.
+Inside, there is no `/proc`, no application directory, no mounted secret, and
+no way to list other conversions' scratch directories. With a jail, legacy
+`.doc` and `.ppt` files are converted by the backend and their PDF is read by
+the parser, because the parser's user cannot use `chroot`.
+
+| Deployment | LibreOffice is confined |
+| --- | --- |
+| Backend Docker image, backend as root | Yes, if the host permits `chroot` (the `CAP_SYS_CHROOT` capability, which Docker grants by default). If it does not, the backend logs a warning on the first conversion and runs LibreOffice unconfined. |
+| Backend Docker image, backend not root | No. A warning is logged at startup. |
+| Your own image or host | No, unless you build a jail the same way (`backend/Dockerfile`) and set `SOFFICE_JAIL_DIR`. |
 
 ## Environment
 
@@ -391,6 +559,58 @@ The first deployment intentionally signs out sessions created by older builds:
 the web app deletes legacy Supabase local/session-storage entries and the Word
 add-in deletes legacy OfficeRuntime access/refresh tokens. Users authenticate
 once to establish the new cookie; tokens are not copied through JavaScript.
+
+### Secrets by role
+
+The API, the background worker, the skill sync and the deployment's setup
+steps run from one image. Each is started with only the secrets it reads.
+`backend/src/lib/roleSecrets.ts` is the list; a test fails when it and the
+source disagree.
+
+| Role | What runs | Secrets it holds |
+| --- | --- | --- |
+| `api` | `node dist/index.js` | Supabase keys, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET` |
+| `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
+| `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
+| `storage-cors` | `docker/storage-cors.mjs` | None |
+| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
+
+No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
+catalog's GitHub token, and no setup step holds a model-provider key.
+
+MikeGC lists the secrets only its own code reads in
+`backend/src/lib/roleSecrets.deployment.ts`, which the same test checks:
+`INTAKE_GMAIL_SERVICE_ACCOUNT_KEY` (automated intake's shared Gmail service
+account) goes to `api` and `worker`. The intake channels' own credentials are
+stored in the database, encrypted with `MCP_CONNECTORS_ENCRYPTION_SECRET`,
+which both of those roles hold.
+
+Two things enforce this:
+
+- `backend/scripts/run-role.sh <role> <command>` starts the command without
+  the secrets the role is not granted. The image's default command, the
+  Compose services and `scripts/vercel-start.sh` all use it. Start your own
+  processes the same way, for example
+  `bash scripts/run-role.sh worker node dist/worker.js`. `serving` stands for
+  `api`, or `api,worker` unless `WORKERS_MODE=none`.
+- Each process also removes them from its own environment as it starts, which
+  covers an install that keeps everything in `backend/.env`.
+
+With the default `WORKERS_MODE=thread`, the worker threads share the API's
+process, so that process holds both roles' secrets. Each thread's own
+environment still has only the worker's. To keep the API's sign-in secrets
+out of the process that runs jobs, run the worker separately
+([Background jobs and Redis](#background-jobs-and-redis)).
+
+The API and the worker keep variables this list does not name, because a
+model configuration may name any variable as its key
+(`MIKE_MODEL_CONFIG_JSON`). The other roles drop any unlisted variable whose
+name looks like a secret (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`,
+database URLs).
+
+A worker or skill sync that is missing a secret it needs stops at startup and
+names the variable, as the API already did. A secret meant for another role
+is ignored, set or not.
 
 ### Object-storage CORS for direct uploads
 
@@ -488,8 +708,16 @@ The Express process also runs a durable upload-processing pool. By default,
 each backend replica claims up to 8 jobs concurrently while PostgreSQL limits
 each user to two active jobs across all replicas. Override these defaults with
 `UPLOAD_PROCESSING_CONCURRENCY` (capped at 64) and
-`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`; every claim loop polls the database,
-so raising the pool raises idle query load in proportion. Workers claim jobs
+`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`. One loop per replica claims for the
+whole pool, so the pool size does not change idle query load. When the API and
+the worker share a process (`WORKERS_MODE=thread` or `inline`), the API signals
+the worker as it queues a job and the worker signals itself when a retry comes
+due, so jobs are claimed at once and the empty queue is only polled as a
+backstop, slowing from once a second to once every 15 seconds. A standalone
+worker process (`WORKERS_MODE=none`) hears no signal and polls once a second.
+With several replicas, a job is claimed at once by the replica that queued it;
+only when that replica's pool is full does it wait for another replica's next
+poll, at most 15 seconds. Workers claim jobs
 with database leases, retry a failed file up to three times, and clean expired,
 cancelled, and terminally failed temporary objects. A single document
 conversion is killed after `UPLOAD_CONVERT_TIMEOUT_MS` (default 120000, clamped
@@ -606,6 +834,30 @@ pane redeems it through the same-origin add-in proxy, and the backend writes its
 HttpOnly cookie. No Supabase access or refresh token enters add-in JavaScript or
 OfficeRuntime storage. The add-in also does not retain Google's provider access
 token or request Google Drive or Gmail access.
+
+## Disposable email addresses
+
+Email and password sign-up refuses addresses at disposable (throwaway) email
+services. `POST /auth/signup` answers an address on the list with
+`400 disposable_email`, and the sign-up page asks for an address the person
+will keep. A subdomain of a listed domain counts as listed. There is no
+setting to turn this off.
+
+The list is the community
+[disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains)
+blocklist (CC0 1.0), pinned to one commit in
+`backend/src/lib/disposableEmailDomains.ts`. Refresh it with
+`node scripts/update-disposable-email-domains.mjs <commit-sha>` and review the
+diff: a domain added upstream is one people can no longer sign up with. What
+it does not cover:
+
+- Accounts Supabase Auth creates on a first Google or SSO sign-in; those
+  addresses come from Google or your identity provider.
+- Sign-up sent straight to Supabase Auth (GoTrue) with the project's keys,
+  rather than through Mike.
+- Existing accounts, and a later change of address.
+- New throwaway services not yet listed, and aliases of real mailboxes
+  (`name+tag@gmail.com`).
 
 ## Enterprise SSO (SAML)
 
@@ -746,8 +998,12 @@ once in CI and publishes them to GitHub Container Registry
 
 | Image | Tags |
 | --- | --- |
-| `ghcr.io/open-legal-products/mike-backend` | `<version>`, `latest` (releases); `<version>-dev.<run>`, `main` (every commit on main) |
-| `ghcr.io/open-legal-products/mike-frontend` | same |
+| `ghcr.io/open-legal-products/mikegc-backend` | `<version>`, `latest` (releases); `<version>-dev.<run>`, `main` (every commit on main) |
+| `ghcr.io/open-legal-products/mikegc-frontend` | same |
+
+MikeGC's images are named `mikegc-*` because it shares the
+`open-legal-products` namespace with upstream Mike, whose images are
+`mike-*`.
 
 Pin a version in the compose-root `.env` and pull instead of building. The
 default tag is the version in `/VERSION` of the checkout you run compose from,
@@ -766,8 +1022,8 @@ these bundles, so browser errors are readable, and the release
 convenience tags for trying things out; production deployments pin a version,
 and a published version is never rebuilt (a fix is a new patch version).
 `docker compose up --build` still builds from the checkout for development and
-for anyone who patches the code; those images report as `mike@0.0.0...` unless
-you pass `MIKE_VERSION` and `GIT_SHA`. A local build reuses whatever
+for anyone who patches the code; those images report as `mike@<version>`
+from the checked-out `VERSION`, with no commit unless you pass `GIT_SHA`. A local build reuses whatever
 `node:22-slim` Docker has cached, and an old cached base can be older than
 the Node 22.19 the images need; run `docker compose build --pull` before `up` to
 refresh it. The backend image
@@ -884,8 +1140,10 @@ database queue even when `REDIS_URL` is set.
 
 By default, workers run in a worker thread inside the backend process, so no
 extra process management is needed. To run them on separate hardware, start
-`node dist/worker.js` (any number of instances — work is partitioned safely)
-and set `WORKERS_MODE=none` on the API process. The compose file contains a
+`bash scripts/run-role.sh worker node dist/worker.js` (any number of
+instances — work is partitioned safely) and set `WORKERS_MODE=none` on the
+API process. Each then holds only its own secrets
+([Secrets by role](#secrets-by-role)). The compose file contains a
 commented `worker` service demonstrating this.
 
 ### Document lifecycle migration
@@ -903,11 +1161,12 @@ Backend and frontend Docker build contexts are now the repository root, so both
 can compile against `packages/contracts`. For a manual backend image build use
 `docker build -f backend/Dockerfile -t mike-backend .` from the root.
 
-Each image reads only what its Dockerfile copies: the frontend image contains
-`frontend/`, `packages/contracts`, `packages/ui` and `packages/client`; the
-add-in image holds `word-addin/`, the same three packages and
-`frontend/public/icons`, which its bundle includes. In the frontend image
-`next build` type-checks `frontend/tsconfig.build.json`, which excludes test
+The frontend builds from `frontend/`, `packages/contracts`, `packages/ui` and
+`packages/client`. Its runtime image ships the Next.js standalone server, traced
+dependencies, static chunks and public assets. The add-in builds from
+`word-addin/`, the same three packages and `frontend/public/icons`.
+
+The frontend build type-checks `frontend/tsconfig.build.json`, which excludes test
 files, so test fixtures and sibling applications never become build inputs. CI builds all three
 images on every pull request (`.github/workflows/docker-images.yml`), so a
 source change that reaches outside a build context fails before merge instead

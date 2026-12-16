@@ -29,8 +29,8 @@ vi.mock("../../../../../lib/storage", () => ({
   uploadFile: mocks.uploadFile,
   deleteFileBestEffort: mocks.deleteFileBestEffort,
 }));
-vi.mock("../../../../../lib/docxTrackedChanges", () => ({
-  applyTrackedEdits: mocks.apply,
+vi.mock("../../../../../lib/docxEditEngine", () => ({
+  applyDocxEdits: mocks.apply,
 }));
 vi.mock("../../../../../lib/downloadTokens", () => ({
   buildDownloadUrl: (path: string, filename: string) =>
@@ -39,6 +39,9 @@ vi.mock("../../../../../lib/downloadTokens", () => ({
 import { runEditDocument } from "../documentOps";
 import { applyTrackedEditsToDocument } from "../../../../documents/documents.service";
 const change = {
+  index: 0,
+  op: "replace",
+  wIds: ["del", "ins"],
   id: "change",
   delId: "del",
   insId: "ins",
@@ -74,6 +77,7 @@ beforeEach(() => {
     bytes: Buffer.from("edited"),
     changes: [change],
     errors: [],
+    replay: null,
   });
 });
 const initial = () => [
@@ -143,7 +147,7 @@ describe("assistant document-edit authorization", () => {
     user_id: "owner",
     project_id: "project",
     org_id: null,
-    workflow_id: null,
+    skill_id: null,
   };
 
   it("refuses a caller who can only read the document, before touching bytes", async () => {
@@ -215,6 +219,28 @@ describe("assistant document-edit lifecycle", () => {
     fake.done();
   });
 
+  it("writes nothing when the turn stops while the source downloads", async () => {
+    const fake = scriptedDb(initial());
+    const controller = new AbortController();
+    mocks.downloadFile.mockImplementationOnce(async () => {
+      controller.abort();
+      return new ArrayBuffer(4);
+    });
+    const rpc = vi.fn();
+    const result = await runEditDocument({
+      db: { ...fake.db, rpc } as unknown as Db,
+      documentId: "doc",
+      userId: "actor",
+      userEmail: "actor@example.com",
+      edits: [],
+      signal: controller.signal,
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(mocks.uploadFile).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+    fake.done();
+  });
+
   it("reports a failed storage read and returns the existing edit failure without writing", async () => {
     const fake = scriptedDb([{ table: "documents", data: { id: "doc", user_id: "u", project_id: null } }]);
     const cause = new Error("private storage details");
@@ -263,6 +289,56 @@ describe("assistant document-edit lifecycle", () => {
         ins_w_id: "ins",
       }),
     ]);
+    fake.done();
+  });
+  it("keeps a substitution's annotation in its stored shape, plus the ids it carries", async () => {
+    const fake = newVersionDb();
+    const result = await run(fake.db);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.annotations[0]).not.toHaveProperty("op");
+    expect(result.annotations[0]).toMatchObject({ w_ids: ["del", "ins"] });
+    // The fallback rewriter logs no steps, so there is nothing to replay.
+    expect(result.replay).toBeNull();
+    fake.done();
+  });
+  it("describes a paragraph or font change on its annotation and returns the replay steps", async () => {
+    mocks.apply.mockResolvedValue({
+      bytes: Buffer.from("edited"),
+      changes: [{
+        ...change, op: "format", delId: undefined, insId: "fmt", wIds: ["fmt"],
+        deletedText: "", insertedText: "", targetText: "Governing law", font: { bold: true, size: 14 },
+      }],
+      errors: [],
+      replay: {
+        author: "Author",
+        textDigest: "digest",
+        steps: [{ op: "format", para: 5, start: 0, end: 13, whole: false, font: { bold: true, size: 14 } }],
+      },
+    });
+    const fake = scriptedDb([
+      ...initial(),
+      { table: "document_versions", data: { filename: "Renamed.docx" } },
+      { table: "document_edits", op: "insert", data: [{ ...editRow, deleted_text: "", inserted_text: "" }] },
+    ]);
+    const rpc = vi.fn(async (name: string) =>
+      name === "create_document_version"
+        ? { data: { id: "version", version_number: 9 }, error: null }
+        : { data: true, error: null });
+    const result = await run({ ...fake.db, rpc } as unknown as Db);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.annotations[0]).toMatchObject({
+      op: "format", ins_w_id: "fmt", w_ids: ["fmt"],
+      target_text: "Governing law", font: { bold: true, size: 14 },
+      deleted_text: "", inserted_text: "",
+    });
+    // One id column still names the revision, so the card resolves it.
+    expect(fake.calls.find((call) => call.table === "document_edits")?.payload).toEqual([
+      expect.objectContaining({ ins_w_id: "fmt", del_w_id: null }),
+    ]);
+    expect(result.replay).toEqual({
+      base_sha256: "hash", result_sha256: "hash", author: "Author", text_digest: "digest",
+      steps: [{ op: "format", para: 5, start: 0, end: 13, whole: false, font: { bold: true, size: 14 } }],
+    });
     fake.done();
   });
   it("does not activate a new version if saving its edits fails", async () => {

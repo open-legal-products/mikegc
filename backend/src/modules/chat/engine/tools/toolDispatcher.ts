@@ -1,13 +1,8 @@
-import type {
-  ConnectorApprovalItem,
-  DocumentSearchEvent,
-  IntakeActionEvent,
-  TextCardEvent,
-} from "@mike/contracts";
+import type { ConnectorApprovalItem, DocumentSearchEvent } from "@mike/contracts";
 import { textCardEvent } from "./textCard";
 import { INTAKE_ACTION_TOOL_NAME, intakeActionEvent } from "./intakeActions";
 import { internalFailure } from "../../../../lib/serviceResult";
-import { canUseWorkflowInWorkspace } from "../../../../lib/workflowWorkspace";
+import { canUseSkillInWorkspace } from "../../../../lib/skillWorkspace";
 import { AppError } from "../../../../lib/appError";
 import { reportError } from "../../../../lib/observability/sentry";
 import { safeError } from "../../../../lib/safeError";
@@ -16,7 +11,7 @@ import {
   PlaybookRequestError,
   reviewWithPlaybook,
 } from "../../../playbooks/playbooks.service";
-import { catalogKeyFromWorkflowId, findCatalogWorkflow } from "../../../../lib/workflowCatalog";
+import { catalogKeyFromSkillId, findCatalogSkill } from "../../../../lib/skillCatalog";
 import { teamOrgIdOf } from "../../../../lib/personalOrgs";
 import type { ConnectorOwner } from "../../../../lib/connectorOwner";
 import {
@@ -34,16 +29,31 @@ import {
 import { normalizeCaseDocument } from "../../../../lib/sourceDocuments";
 import {
   COURTLISTENER_TOOL_NAMES,
-  type CaseCitationEvent,
   type CourtlistenerToolEvent,
 } from "./courtlistenerTools";
-import { executeMcpToolCall, type McpToolEvent } from "../../../../lib/mcpConnectors";
+import {
+  executeMcpToolCall,
+  type McpToolCallResult,
+} from "../../../../lib/mcpConnectors";
+import {
+  externalSourceFromMcpCall,
+  mcpResultCharsFor,
+  stampSourceDocument,
+} from "../../../source-documents/sourceDocuments.service";
+import {
+  externalSourceCitationHint,
+  registerExternalSource,
+} from "./externalSources";
 import {
   APPROVAL_UNAVAILABLE_MESSAGE,
   addApprovalItems,
   planConnectorToolCall,
 } from "./connectorApprovals";
 import { createKeyedLock, type KeyedLock } from "./documentLocks";
+import {
+  emptyToolCallBatchResult,
+  type ToolCallBatchResult,
+} from "./toolBatchResult";
 import {
   GOOGLE_DRIVE_TOOL_PREFIX,
   executeGoogleDriveToolCall,
@@ -52,7 +62,7 @@ import {
   type DocStore,
   type DocIndex,
   type TabularCellStore,
-  type WorkflowStore,
+  type SkillStore,
   type ToolCall,
   type AskInputItem,
   type AskInputOption,
@@ -70,7 +80,7 @@ import {
 } from "../../../../lib/documentTypes";
 import { buildDownloadUrl } from "../../../../lib/downloadTokens";
 import { contentSha256, loadActiveVersion } from "../../../../lib/documentVersions";
-import { type EditInput } from "../../../../lib/docxTrackedChanges";
+import { parseEditDocumentArgs } from "./editDocumentArgs";
 import {
   citationReminder,
   generateDocx,
@@ -88,14 +98,12 @@ import {
   type DocEditedResult,
   type TurnEditState,
   type TurnReadState,
-  type DocCreatedResult,
-  type DocReplicatedResult,
   type TextMatch,
 } from "./documentOps";
 import {
   spotlight,
   spotlightFilename,
-  spotlightWorkflow,
+  spotlightSkill,
 } from "../contextBuilders";
 import {
   cachedCaseOpinionTexts,
@@ -111,6 +119,7 @@ import {
 } from "./courtlistenerTurnState";
 import type { Db } from "../../../../lib/supabase";
 import { renderTableCells } from "./tableCells";
+import { log } from "../../../../lib/log";
 
 /**
  * Report a server-side tool's failure and return what to log for it. The
@@ -135,13 +144,13 @@ function reportToolFailure(error: unknown, level?: "warning"): AppError {
 }
 
 function sourceMaterialNotice(
-  sourceKind: "document" | "library_template" | "workflow_asset" | undefined,
+  sourceKind: "document" | "library_template" | "skill_asset" | undefined,
 ) {
   if (sourceKind === "library_template") {
     return "Source type: Library Template (immutable). If this template will be edited or filled in, call replicate_document with a new_filename and work from the returned copy; reading it for information needs no copy.";
   }
-  if (sourceKind === "workflow_asset") {
-    return "Source type: Workflow asset (immutable). If this file will be used as a template — edited or filled in — call replicate_document with a new_filename and work from the returned copy; reading it for information needs no copy.";
+  if (sourceKind === "skill_asset") {
+    return "Source type: Skill asset (immutable). If this file will be used as a template — edited or filled in — call replicate_document with a new_filename and work from the returned copy; reading it for information needs no copy.";
   }
   return null;
 }
@@ -324,27 +333,27 @@ function cachedCaseNotFetchedResult(clusterId: number | null) {
 }
 
 /**
- * read_workflow's access verdict, once per workflow per turn. The store is
+ * read_skill's access verdict, once per skill per turn. The store is
  * built afresh for every turn, so it is the turn's identity: the first
- * read_workflow of a workflow re-checks access (the store's list may be a
- * few seconds old), and a model that reads the same workflow again in that
+ * read_skill of a skill re-checks access (the store's list may be a
+ * few seconds old), and a model that reads the same skill again in that
  * turn reuses the answer instead of repeating the full access check.
  */
-const turnWorkflowVerdicts = new WeakMap<WorkflowStore, Map<string, Promise<boolean>>>();
-function workflowVerdictForTurn(
-  store: WorkflowStore,
-  workflowId: string,
+const turnSkillVerdicts = new WeakMap<SkillStore, Map<string, Promise<boolean>>>();
+function skillVerdictForTurn(
+  store: SkillStore,
+  skillId: string,
   check: () => Promise<boolean>,
 ): Promise<boolean> {
-  let verdicts = turnWorkflowVerdicts.get(store);
+  let verdicts = turnSkillVerdicts.get(store);
   if (!verdicts) {
     verdicts = new Map();
-    turnWorkflowVerdicts.set(store, verdicts);
+    turnSkillVerdicts.set(store, verdicts);
   }
-  let verdict = verdicts.get(workflowId);
+  let verdict = verdicts.get(skillId);
   if (!verdict) {
     verdict = check();
-    verdicts.set(workflowId, verdict);
+    verdicts.set(skillId, verdict);
   }
   return verdict;
 }
@@ -355,7 +364,7 @@ export async function runToolCalls(
   userId: string,
   db: Db,
   write: (s: string) => void,
-  workflowStore?: WorkflowStore,
+  skillStore?: SkillStore,
   tabularStore?: TabularCellStore,
   docIndex?: DocIndex,
   turnEditState?: TurnEditState,
@@ -392,61 +401,39 @@ export async function runToolCalls(
     documentsScoped?: boolean;
     /** The intake request the chat was started from, whose status it may propose changing. */
     intakeRequest?: { orgId: string; requestId: string } | null;
+    /**
+     * The turn's abort signal. Calls run one after another, so a turn stopped
+     * by Stop or a stream deadline starts none of the batch's remaining tools
+     * (their document edits, creations and connector writes included).
+     */
+    signal?: AbortSignal;
+    /**
+     * Where to collect the batch's results. They are added as each call
+     * completes, so if a later call rejects, the caller still knows which
+     * edits, creations and other results already happened.
+     */
+    results?: ToolCallBatchResult;
   } = {},
-): Promise<{
-  toolResults: unknown[];
-  docsRead: {
-    filename: string;
-    document_id?: string;
-    version_id?: string | null;
-    version_number?: number | null;
-  }[];
-  docsFound: {
-    filename: string;
-    document_id?: string;
-    version_id?: string | null;
-    version_number?: number | null;
-    query: string;
-    total_matches: number;
-  }[];
-  docsCreated: DocCreatedResult[];
-  documentSearchEvents: DocumentSearchEvent[];
-  docsReplicated: DocReplicatedResult[];
-  workflowsApplied: { workflow_id: string; title: string }[];
-  docsEdited: DocEditedResult[];
-  askInputsEvents: AskInputsEvent[];
-  textCardEvents: TextCardEvent[];
-  intakeActionEvents: IntakeActionEvent[];
-  courtlistenerEvents: CourtlistenerToolEvent[];
-  caseCitationEvents: CaseCitationEvent[];
-  mcpEvents: McpToolEvent[];
-}> {
-  const toolResults: unknown[] = [];
-  const docsRead: {
-    filename: string;
-    document_id?: string;
-    version_id?: string | null;
-    version_number?: number | null;
-  }[] = [];
-  const docsFound: {
-    filename: string;
-    document_id?: string;
-    version_id?: string | null;
-    version_number?: number | null;
-    query: string;
-    total_matches: number;
-  }[] = [];
-  const docsCreated: DocCreatedResult[] = [];
-  const documentSearchEvents: DocumentSearchEvent[] = [];
-  const docsReplicated: DocReplicatedResult[] = [];
-  const workflowsApplied: { workflow_id: string; title: string }[] = [];
-  const docsEdited: DocEditedResult[] = [];
-  const askInputsEvents: AskInputsEvent[] = [];
-  const textCardEvents: TextCardEvent[] = [];
-  const intakeActionEvents: IntakeActionEvent[] = [];
-  const courtlistenerEvents: CourtlistenerToolEvent[] = [];
-  const caseCitationEvents: CaseCitationEvent[] = [];
-  const mcpEvents: McpToolEvent[] = [];
+): Promise<ToolCallBatchResult> {
+  // Filled in place as each call completes, so a caller that passed
+  // `results` still has what finished when a later call rejects.
+  const results = options.results ?? emptyToolCallBatchResult();
+  const {
+    toolResults,
+    docsRead,
+    docsFound,
+    docsCreated,
+    documentSearchEvents,
+    docsReplicated,
+    skillsApplied,
+    docsEdited,
+    askInputsEvents,
+    textCardEvents,
+    intakeActionEvents,
+    courtlistenerEvents,
+    caseCitationEvents,
+    mcpEvents,
+  } = results;
   const approvalItems: ConnectorApprovalItem[] = [];
   const documentLocks = options.documentLocks ?? createKeyedLock();
   const courtState: CourtlistenerTurnState = courtlistenerState ?? {
@@ -474,6 +461,35 @@ export async function runToolCalls(
     CourtlistenerToolEvent,
     { type: "courtlistener_find_in_case" }
   >[] = [];
+  // The grouped searches' summary. Kept current in the batch result as each
+  // search completes, so a later call's rejection still leaves the finished
+  // searches there; at the end of the batch it moves last and is streamed.
+  let groupedFindInCaseSummary: CourtlistenerToolEvent | null = null;
+  const summarizeGroupedFindInCase = (): CourtlistenerToolEvent => {
+    const errors = groupedFindInCaseEvents
+      .map((event) => event.error)
+      .filter((error): error is string => !!error);
+    const summary: CourtlistenerToolEvent = {
+      type: "courtlistener_find_in_case",
+      cluster_id: null,
+      query: "",
+      total_matches: groupedFindInCaseEvents.reduce(
+        (sum, event) => sum + event.total_matches,
+        0,
+      ),
+      searches: groupedFindInCaseEvents.map(findInCaseSearchSummary),
+      ...(errors.length ? { error: errors.join("; ") } : {}),
+    };
+    if (groupedFindInCaseSummary) {
+      courtlistenerEvents.splice(
+        courtlistenerEvents.indexOf(groupedFindInCaseSummary),
+        1,
+      );
+    }
+    courtlistenerEvents.push(summary);
+    groupedFindInCaseSummary = summary;
+    return summary;
+  };
 
   const registerGeneratedDocument = (
     tc: ToolCall,
@@ -540,7 +556,7 @@ export async function runToolCalls(
             `Before writing your final response, call read_document with doc_id "${newDocLabel}".`,
             `Base your description on the generated document's actual returned text, not on memory of what you intended to generate.`,
             `Do not include download links, URLs, or markdown links to the document in your prose response; the document card is shown automatically by the UI.`,
-            `Give a concise description of the generated document and, if you make factual claims about its contents, cite it with [N] markers and a final <CITATIONS> block using doc_id "${newDocLabel}", not any source/template document.`,
+            `Give a concise description of the generated document and, if you make factual claims about its contents, cite it with [N] markers and citation entries using doc_id "${newDocLabel}", not any source/template document.`,
           ].join(" "),
         }
       : safeToolResult;
@@ -555,8 +571,15 @@ export async function runToolCalls(
     args.scope === "document" &&
     !!resolveDocLabel(String(args.doc_id ?? ""), docStore, docIndex);
 
+  // Checked before each call and again right before a write that first awaits
+  // something (a document lock held by another call of the answer, connector
+  // planning, a source download): a turn stopped during that wait must not
+  // start the write after its readers were told it is over. runLLMStream
+  // throws its abort as soon as this returns.
+  const stopped = () => options.signal?.aborted === true;
   let connectorOwner: ConnectorOwner | undefined;
   for (const tc of toolCalls) {
+    if (stopped()) break;
     let args: Record<string, unknown> = {};
     try {
       args = JSON.parse(tc.function.arguments || "{}");
@@ -581,6 +604,7 @@ export async function runToolCalls(
         args,
         db,
       );
+      if (stopped()) break;
       if (plan.type === "approval" && options.connectorApprovals) {
         // Nothing runs now. The turn pauses on this item, and the user's
         // decision continues it (see connectorApprovals.ts).
@@ -604,7 +628,7 @@ export async function runToolCalls(
           name: tc.function.name,
         })}\n\n`,
       );
-      const { content, event } =
+      const result: McpToolCallResult =
         plan.type === "result"
           ? plan
           : plan.type === "approval"
@@ -629,6 +653,7 @@ export async function runToolCalls(
                   tc.function.name,
                   args,
                   db,
+                  { maxResultChars: mcpResultCharsFor },
                 )
               : isGoogleWorkspaceTool(tc.function.name)
                 ? await executeGoogleWorkspaceToolCall(
@@ -643,6 +668,19 @@ export async function runToolCalls(
                     args,
                     db,
                   );
+      const { event } = result;
+      let content = result.content;
+      // A complete document in the result becomes a citable source for the
+      // rest of the request; the model is told the handle to cite it by.
+      const source =
+        event.status === "ok" && result.call && docIndex
+          ? externalSourceFromMcpCall(result.call)
+          : null;
+      if (source && docIndex) {
+        const handle = registerExternalSource(source, docIndex, docStore);
+        content += externalSourceCitationHint(handle, result.truncated);
+        (results.externalSourceHandles ??= new Map()).set(tc.id, handle);
+      }
       toolResults.push({
         role: "tool",
         tool_call_id: tc.id,
@@ -843,7 +881,7 @@ export async function runToolCalls(
         // tell a 42883 from a 23505.
         const failureCode =
           result.kind === "error" ? diagnosticErrorTags(result.error).failure_code : undefined;
-        console.warn("[run_tools] find_documents failed", {
+        log.warn("run_tools", "find_documents failed", {
           category: failure.error_code,
           ...(failureCode === undefined ? {} : { failure_code: failureCode }),
         });
@@ -882,8 +920,10 @@ export async function runToolCalls(
       // must enter model context only through read_document/fetch_documents.
       // Those paths emit the visible read lifecycle and nonce-fence the entire
       // body. find_in_document otherwise returns raw, user-controlled snippets
-      // and would silently bypass both guarantees.
-      if (docInfo?.inline_text !== undefined) {
+      // and would silently bypass both guarantees. A provider-backed source
+      // is searched like any document, with its snippets fenced below.
+      const isExternalSource = !!docInfo?.external_source;
+      if (docInfo?.inline_text !== undefined && !isExternalSource) {
         toolResults.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -939,7 +979,11 @@ export async function runToolCalls(
           total_matches: totalMatches,
         });
       }
-      toolResults.push({ role: "tool", tool_call_id: tc.id, content });
+      toolResults.push({
+        role: "tool",
+        tool_call_id: tc.id,
+        content: isExternalSource && nonce ? spotlight(content, nonce) : content,
+      });
     } else if (tc.function.name === "list_documents") {
       const list = Array.from(docStore.entries()).map(([doc_id, info]) => ({
         doc_id,
@@ -957,6 +1001,7 @@ export async function runToolCalls(
       const docIds = rawDocIds.map((id) => labelFor(id) ?? id);
       const parts: string[] = [];
       for (const docId of docIds) {
+        if (stopped()) break;
         const readIdentity = await getTurnReadIdentity({
           docLabel: docId,
           docStore,
@@ -1034,7 +1079,7 @@ export async function runToolCalls(
         });
       } catch (error) {
         reportToolFailure(error);
-        console.warn("[run_tools] list_playbooks failed", safeError(error));
+        log.warn("run_tools", "list_playbooks failed", safeError(error));
         toolResults.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -1063,7 +1108,13 @@ export async function runToolCalls(
       } else {
         // The live Word document has no stored id; its request-local label
         // still serializes reviews of the same document within this turn.
-        const release = await documentLocks.acquire(indexed?.document_id ?? docId);
+        // A stop while this waits behind another review of the document
+        // ends the wait: the review is not started.
+        const release = await documentLocks.acquireUnlessAborted(
+          indexed?.document_id ?? docId,
+          options.signal,
+        );
+        if (!release) break;
         try {
           const isDocx = docInfo.file_type === "docx";
           // A Word document is read from its file by the review itself; other
@@ -1073,6 +1124,8 @@ export async function runToolCalls(
             : await readDocumentContent(docId, docStore, write, docIndex, db, {
                 emitEvents: false,
               });
+          // The review saves its suggestions as a new version.
+          if (stopped()) break;
           const run = await reviewWithPlaybook({
             userId,
             userEmail: options.userEmail,
@@ -1085,6 +1138,9 @@ export async function runToolCalls(
             model: options.model,
             reviewMode: args.review_mode === "permissive" ? "permissive" : "strict",
             db,
+            // A stop during the review also stops it: the model call ends,
+            // and its suggestions are not saved as a version.
+            signal: options.signal,
           });
           const annotations = run.findings.flatMap((finding) =>
             finding.edit ? [finding.edit] : [],
@@ -1153,20 +1209,22 @@ export async function runToolCalls(
             }),
           });
         } catch (error) {
+          // The review ended because the turn was stopped: not a failure.
+          if (stopped()) break;
           if (error instanceof PlaybookRequestError) fail(error.message);
           else {
             reportToolFailure(error);
-            console.warn("[run_tools] run_playbook failed", safeError(error));
+            log.warn("run_tools", "run_playbook failed", safeError(error));
             fail("The playbook review failed. Try again.");
           }
         } finally {
           release();
         }
       }
-    } else if (tc.function.name === "list_workflows") {
-      const list = workflowStore
-        ? Array.from(workflowStore.entries())
-            .filter(([, workflow]) => workflow.listed !== false)
+    } else if (tc.function.name === "list_skills") {
+      const list = skillStore
+        ? Array.from(skillStore.entries())
+            .filter(([, skill]) => skill.listed !== false)
             .map(([id, w]) => ({
               id,
               title: w.title,
@@ -1177,42 +1235,42 @@ export async function runToolCalls(
         tool_call_id: tc.id,
         content: JSON.stringify(list),
       });
-    } else if (tc.function.name === "read_workflow") {
-      const wfId = args.workflow_id as string;
+    } else if (tc.function.name === "read_skill") {
+      const skillId = args.skill_id as string;
       // Turn setup loads only active catalog versions; a historical chat
       // can still name a retired one, which is looked up on demand.
-      if (workflowStore && !workflowStore.has(wfId) && catalogKeyFromWorkflowId(wfId)) {
-        const retired = await findCatalogWorkflow(wfId, db).catch(() => null);
+      if (skillStore && !skillStore.has(skillId) && catalogKeyFromSkillId(skillId)) {
+        const retired = await findCatalogSkill(skillId, db).catch(() => null);
         if (retired?.type === "assistant" && retired.prompt_md) {
-          workflowStore.set(wfId, { title: retired.title, skill_md: retired.prompt_md, listed: false });
+          skillStore.set(skillId, { title: retired.title, skill_md: retired.prompt_md, listed: false });
         }
       }
-      const candidate = workflowStore?.get(wfId);
+      const candidate = skillStore?.get(skillId);
       const allowed = candidate && (
-        catalogKeyFromWorkflowId(wfId) !== null ||
-        await workflowVerdictForTurn(workflowStore!, wfId, async () =>
-          canUseWorkflowInWorkspace(
-            db, wfId, userId, options.userEmail,
+        catalogKeyFromSkillId(skillId) !== null ||
+        await skillVerdictForTurn(skillStore!, skillId, async () =>
+          canUseSkillInWorkspace(
+            db, skillId, userId, options.userEmail,
             (await teamOrgIdOf(db, options.orgId)) ?? "personal",
           ),
         )
       );
-      const wf = allowed ? candidate : undefined;
-      if (wf) {
+      const skill = allowed ? candidate : undefined;
+      if (skill) {
         write(
-          `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title })}\n\n`,
+          `data: ${JSON.stringify({ type: "skill_applied", skill_id: skillId, title: skill.title })}\n\n`,
         );
-        workflowsApplied.push({ workflow_id: wfId, title: wf.title });
+        skillsApplied.push({ skill_id: skillId, title: skill.title });
       }
       const assetHandles: { doc_id: string; filename: string }[] = [];
-      if (wf) {
-        for (const [index, asset] of (wf.assets ?? []).entries()) {
-          const docId = `workflow-asset-${wfId}-${index + 1}`;
+      if (skill) {
+        for (const [index, asset] of (skill.assets ?? []).entries()) {
+          const docId = `skill-asset-${skillId}-${index + 1}`;
           docStore.set(docId, {
             storage_path: asset.storage_path,
             file_type: asset.file_type,
             filename: asset.filename,
-            source_kind: "workflow_asset",
+            source_kind: "skill_asset",
           });
           assetHandles.push({
             doc_id: docId,
@@ -1220,17 +1278,17 @@ export async function runToolCalls(
           });
         }
       }
-      // Workflow bodies are instructions the user installed to be FOLLOWED,
-      // so they get the semi-trusted <workflow-instructions> fence (follow,
+      // Skill bodies are instructions the user installed to be FOLLOWED,
+      // so they get the semi-trusted <skill-instructions> fence (follow,
       // but never override system policy) rather than <untrusted-content>
       // (data only) — wrapping instructions in a data-only fence would either
-      // break workflow execution or teach the model to ignore the fence.
-      const wfContent = wf ? wf.skill_md : `Workflow '${wfId}' not found.`;
+      // break skill execution or teach the model to ignore the fence.
+      const skillContent = skill ? skill.skill_md : `Skill '${skillId}' not found.`;
       const instructions =
-        nonce && wf ? spotlightWorkflow(wfContent, nonce) : wfContent;
+        nonce && skill ? spotlightSkill(skillContent, nonce) : skillContent;
       const assetNotice =
         assetHandles.length > 0
-          ? `\n\nAvailable immutable workflow assets (open relevant assets with read_document; if an asset will be used as a template — edited or filled in — call replicate_document with a new_filename and work from the copy; reading one for information needs no copy):\n${assetHandles
+          ? `\n\nAvailable immutable skill assets (open relevant assets with read_document; if an asset will be used as a template — edited or filled in — call replicate_document with a new_filename and work from the copy; reading one for information needs no copy):\n${assetHandles
               .map(
                 (reference) =>
                   `- ${reference.doc_id}: ${spotlightFilename(reference.filename, nonce)}`,
@@ -1243,23 +1301,32 @@ export async function runToolCalls(
         content: `${instructions}${assetNotice}`,
       });
     } else if (tc.function.name === "read_table_cells" && tabularStore) {
-      const { label, content } = renderTableCells(
-        tabularStore,
-        args.col_indices as number[] | undefined,
-        args.row_indices as number[] | undefined,
-      );
-      write(
-        `data: ${JSON.stringify({ type: "doc_read_start", filename: label })}\n\n`,
-      );
-      write(
-        `data: ${JSON.stringify({ type: "doc_read", filename: label })}\n\n`,
-      );
-      docsRead.push({ filename: label });
-      toolResults.push({
-        role: "tool",
-        tool_call_id: tc.id,
-        content,
-      });
+      try {
+        const { label, content } = await renderTableCells(
+          tabularStore,
+          args.col_indices as number[] | undefined,
+          args.row_indices as number[] | undefined,
+        );
+        write(
+          `data: ${JSON.stringify({ type: "doc_read_start", filename: label })}\n\n`,
+        );
+        write(
+          `data: ${JSON.stringify({ type: "doc_read", filename: label })}\n\n`,
+        );
+        docsRead.push({ filename: label });
+        toolResults.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          content,
+        });
+      } catch (error) {
+        reportToolFailure(error);
+        toolResults.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          content: "Unable to read the requested table cells. They may no longer be accessible. Try another selection or explain that the cells could not be read.",
+        });
+      }
     } else if (tc.function.name === COURTLISTENER_TOOL_NAMES.searchCaseLaw) {
       const query = typeof args.query === "string" ? args.query : "";
       write(
@@ -1364,15 +1431,17 @@ export async function runToolCalls(
               `data: ${JSON.stringify({
                 type: "case_opinions",
                 cluster_id: clusterId,
-                document: normalizeCaseDocument({
-                  clusterId,
-                  caseName: input.caseName,
-                  citations: input.citations,
-                  url: input.url,
-                  pdfUrl: input.pdfUrl,
-                  dateFiled: input.dateFiled,
-                  opinions: input.opinions,
-                }),
+                document: stampSourceDocument(
+                  normalizeCaseDocument({
+                    clusterId,
+                    caseName: input.caseName,
+                    citations: input.citations,
+                    url: input.url,
+                    pdfUrl: input.pdfUrl,
+                    dateFiled: input.dateFiled,
+                    opinions: input.opinions,
+                  }),
+                ),
               })}\n\n`,
             );
           }
@@ -1519,6 +1588,7 @@ export async function runToolCalls(
         };
         if (shouldGroupFindInCase) {
           groupedFindInCaseEvents.push(event);
+          summarizeGroupedFindInCase();
         } else {
           write(`data: ${JSON.stringify(event)}\n\n`);
           courtlistenerEvents.push(event);
@@ -1573,6 +1643,7 @@ export async function runToolCalls(
       };
       if (shouldGroupFindInCase) {
         groupedFindInCaseEvents.push(event);
+        summarizeGroupedFindInCase();
       } else {
         write(`data: ${JSON.stringify(event)}\n\n`);
         courtlistenerEvents.push(event);
@@ -1825,7 +1896,7 @@ export async function runToolCalls(
       }
     } else if (tc.function.name === "edit_document" && docIndex) {
       const rawDocId = args.doc_id as string;
-      const editsRaw = args.edits as unknown[] | undefined;
+      const { edits, origins } = parseEditDocumentArgs(args);
       const docId = resolveDocLabel(rawDocId, docStore, docIndex) ?? rawDocId;
       const docInfo = docStore.get(docId);
       const indexed = docIndex?.[docId];
@@ -1859,10 +1930,10 @@ export async function runToolCalls(
 
       if (
         docInfo?.source_kind === "library_template" ||
-        docInfo?.source_kind === "workflow_asset"
+        docInfo?.source_kind === "skill_asset"
       ) {
         const err =
-          "Templates and workflow assets cannot be edited directly. Call replicate_document with a new_filename, then edit the returned copy.";
+          "Templates and skill assets cannot be edited directly. Call replicate_document with a new_filename, then edit the returned copy.";
         emitEditError(docInfo.filename, indexed?.document_id ?? "", err);
         toolResults.push({
           role: "tool",
@@ -1877,8 +1948,9 @@ export async function runToolCalls(
           tool_call_id: tc.id,
           content: JSON.stringify({ error: err }),
         });
-      } else if (!Array.isArray(editsRaw) || editsRaw.length === 0) {
-        const err = "edits array is required and must not be empty.";
+      } else if (edits.length === 0) {
+        const err =
+          "Give at least one entry in edits, insert_paragraphs, delete_paragraphs or format_text.";
         emitEditError(docInfo.filename, indexed.document_id, err);
         toolResults.push({
           role: "tool",
@@ -1894,39 +1966,44 @@ export async function runToolCalls(
           content: JSON.stringify({ error: err }),
         });
       } else {
-        write(
-          `data: ${JSON.stringify({
-            type: "doc_edited_start",
-            filename: docInfo.filename,
-          })}\n\n`,
-        );
-        const edits: EditInput[] = (editsRaw as Record<string, unknown>[]).map(
-          (e) => ({
-            find: String(e.find ?? ""),
-            replace: String(e.replace ?? ""),
-            context_before: String(e.context_before ?? ""),
-            context_after: String(e.context_after ?? ""),
-            reason: e.reason ? String(e.reason) : undefined,
-          }),
-        );
-        const result = await documentLocks.run(indexed.document_id, async () => {
-          const edited = await runEditDocument({
-            documentId: indexed.document_id,
-            userId,
-            userEmail: options.userEmail ?? null,
-            edits,
-            db,
-            reuseVersion: turnEditState?.get(indexed.document_id),
-          });
-          if (edited.ok) {
-            turnEditState?.set(indexed.document_id, {
-              versionId: edited.version_id,
-              versionNumber: edited.version_number,
-              storagePath: edited.storage_path,
+        // A stop while this waits behind another edit of the document ends
+        // the wait (runUnlessAborted resolves to null): the edit is skipped.
+        const result = await documentLocks.runUnlessAborted(
+          indexed.document_id,
+          options.signal,
+          async () => {
+            if (stopped()) return null;
+            // Announce the edit only once it is about to run: a turn stopped
+            // while this call waited on the lock must not leave an "Editing"
+            // card behind.
+            write(
+              `data: ${JSON.stringify({
+                type: "doc_edited_start",
+                filename: docInfo.filename,
+              })}\n\n`,
+            );
+            const edited = await runEditDocument({
+              documentId: indexed.document_id,
+              userId,
+              userEmail: options.userEmail ?? null,
+              edits,
+              db,
+              reuseVersion: turnEditState?.get(indexed.document_id),
+              signal: options.signal,
             });
-          }
-          return edited;
-        });
+            // Stopped while the source downloaded: nothing was written.
+            if (!edited.ok && stopped()) return null;
+            if (edited.ok) {
+              turnEditState?.set(indexed.document_id, {
+                versionId: edited.version_id,
+                versionNumber: edited.version_number,
+                storagePath: edited.storage_path,
+              });
+            }
+            return edited;
+          },
+        );
+        if (!result) break;
 
         if (result.ok) {
           clearTurnReadsForDocument(turnReadState, indexed.document_id);
@@ -1957,10 +2034,13 @@ export async function runToolCalls(
             annotations: result.annotations,
           };
           docsEdited.push(payload);
+          // The replay steps go to the live stream only: an editor that has
+          // this document open can run them, and they mean nothing later.
           write(
             `data: ${JSON.stringify({
               type: "doc_edited",
               ...payload,
+              ...(result.replay ? { replay: result.replay } : {}),
             })}\n\n`,
           );
           toolResults.push({
@@ -1972,13 +2052,21 @@ export async function runToolCalls(
               document_id: indexed.document_id,
               version_id: result.version_id,
               version_number: result.version_number,
-              applied: result.annotations.length,
-              errors: result.errors,
+              // Edits made, not cards shown: paragraphs added or removed
+              // one after another share a card.
+              applied: edits.length - result.errors.length,
+              // Named by the list and position the model wrote, not by the
+              // combined order the edits ran in.
+              errors: result.errors.map((error) => ({
+                in: origins[error.index]?.list ?? "edits",
+                index: origins[error.index]?.index ?? error.index,
+                reason: error.reason,
+              })),
               next_required_action: [
                 `The edited document remains available as doc_id "${docId}".`,
                 `Before making factual claims about the edited document's final contents, call read_document with doc_id "${docId}" and base the response on that returned text.`,
                 `Do not include download links or URLs in your prose response; the edited document card is shown automatically by the UI.`,
-                `If you describe specific content from the edited document, cite it with [N] markers and a final <CITATIONS> block using doc_id "${docId}".`,
+                `If you describe specific content from the edited document, cite it with [N] markers and citation entries using doc_id "${docId}".`,
               ].join(" "),
             }),
           });
@@ -2047,18 +2135,18 @@ export async function runToolCalls(
 
       const isImmutableSource =
         sourceInfo?.source_kind === "library_template" ||
-        sourceInfo?.source_kind === "workflow_asset";
+        sourceInfo?.source_kind === "skill_asset";
 
       if (!sourceInfo) {
         fail(`Document '${rawDocId}' is not available in this chat.`);
       } else if (
         !sourceIndexed &&
-        sourceInfo.source_kind !== "workflow_asset"
+        sourceInfo.source_kind !== "skill_asset"
       ) {
         fail(`Document '${rawDocId}' is not available in this chat.`);
       } else if (isImmutableSource && !requestedFilename) {
         fail(
-          "A new_filename is required when copying a Library Template or workflow asset.",
+          "A new_filename is required when copying a Library Template or skill asset.",
         );
       } else {
         try {
@@ -2136,6 +2224,8 @@ export async function runToolCalls(
               sourceInfo.file_type,
             );
 
+            // Nothing is written before this point.
+            if (stopped()) break;
             // Parallel uploads: the doc bytes (and PDF
             // rendition if any) for every new copy.
             const uploadJobs: Promise<unknown>[] = [];
@@ -2428,40 +2518,12 @@ export async function runToolCalls(
   }
 
   if (shouldGroupFindInCase && groupedFindInCaseEvents.length > 0) {
-    const errors = groupedFindInCaseEvents
-      .map((event) => event.error)
-      .filter((error): error is string => !!error);
-    const groupEvent: CourtlistenerToolEvent = {
-      type: "courtlistener_find_in_case",
-      cluster_id: null,
-      query: "",
-      total_matches: groupedFindInCaseEvents.reduce(
-        (sum, event) => sum + event.total_matches,
-        0,
-      ),
-      searches: groupedFindInCaseEvents.map(findInCaseSearchSummary),
-      ...(errors.length ? { error: errors.join("; ") } : {}),
-    };
-    write(`data: ${JSON.stringify(groupEvent)}\n\n`);
-    courtlistenerEvents.push(groupEvent);
+    // Moves the summary after the batch's other CourtListener events.
+    const summary = summarizeGroupedFindInCase();
+    write(`data: ${JSON.stringify(summary)}\n\n`);
   }
 
   addApprovalItems(askInputsEvents, approvalItems);
 
-  return {
-    toolResults,
-    docsRead,
-    docsFound,
-    docsCreated,
-    documentSearchEvents,
-    docsReplicated,
-    workflowsApplied,
-    docsEdited,
-    askInputsEvents,
-    textCardEvents,
-    intakeActionEvents,
-    courtlistenerEvents,
-    caseCitationEvents,
-    mcpEvents,
-  };
+  return results;
 }

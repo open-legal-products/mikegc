@@ -380,6 +380,53 @@ describe("auth routes", () => {
     expect(authClient.auth.signUp).not.toHaveBeenCalled();
   });
 
+  it("refuses sign-up on a first-run deployment until email is configured", async () => {
+    process.env.MIKE_FIRST_RUN_SETUP = "true";
+    try {
+      const response = await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: user.email, password: "correct-horse-battery" });
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({
+        code: "signup_email_not_configured",
+        detail: expect.stringContaining("can't send confirmation emails"),
+      });
+      expect(authClient.auth.signUp).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.MIKE_FIRST_RUN_SETUP;
+    }
+  });
+
+  it("refuses a disposable address", async () => {
+    const response = await request(app)
+      .post("/auth/signup")
+      .set("Origin", origin)
+      .send({ email: "someone@euploading.com", password: "correct-horse-battery" });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      code: "disposable_email",
+      detail: expect.stringContaining("disposable email addresses"),
+    });
+    expect(authClient.auth.signUp).not.toHaveBeenCalled();
+  });
+
+  it("signs up an ordinary address", async () => {
+    authClient.auth.signUp.mockResolvedValue({
+      data: { user: { id: "user-3", email: user.email }, session: null },
+      error: null,
+    });
+    const response = await request(app)
+      .post("/auth/signup")
+      .set("Origin", origin)
+      .send({ email: user.email, password: "correct-horse-battery" });
+
+    expect(response.status).toBe(201);
+    expect(authClient.auth.signUp).toHaveBeenCalledTimes(1);
+  });
+
   it("enforces the sign-up minimum length on the API, not only in the form", async () => {
     const response = await request(app)
       .post("/auth/signup")

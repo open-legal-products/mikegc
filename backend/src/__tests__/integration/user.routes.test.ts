@@ -1049,7 +1049,7 @@ describe("user.routes", () => {
                 { enabled, updated_at: expect.any(String) },
             ]);
             expect(saveUserApiKey).not.toHaveBeenCalled();
-            expect(requireMfaIfEnrolled).toHaveBeenCalledOnce();
+            expect(requireMfaIfEnrolled).not.toHaveBeenCalled();
         });
 
         it("requires an existing saved key", async () => {
@@ -1064,12 +1064,6 @@ describe("user.routes", () => {
             expect(supabaseState.updates.user_api_keys).toBeUndefined();
         });
 
-        it("enforces MFA before changing a provider", async () => {
-            requireMfaIfEnrolled.mockImplementation((_req, res) => res.status(403).json({ code: "mfa_required" }));
-            const response = await request(app).patch("/user/api-keys/openai").send({ enabled: false });
-            expect(response.status).toBe(403);
-            expect(supabaseState.updates.user_api_keys).toBeUndefined();
-        });
     });
 
     // ── PUT /user/api-keys/:provider (crypto + MFA guard) ─────────────────
@@ -1156,7 +1150,7 @@ describe("user.routes", () => {
             });
         });
 
-        it("is rejected with 403 mfa_verification_required when MFA is unsatisfied", async () => {
+        it("saves without the MFA step-up guard", async () => {
             requireMfaIfEnrolled.mockImplementation(rejectMfa);
 
             const res = await request(app)
@@ -1164,13 +1158,9 @@ describe("user.routes", () => {
                 .set(...AUTH)
                 .send({ api_key: "sk-x" });
 
-            expect(res.status).toBe(403);
-            expect(res.body).toEqual({
-                code: "mfa_verification_required",
-                detail: "MFA verification required",
-            });
-            // Guarded: the crypto path is never reached.
-            expect(saveUserApiKey).not.toHaveBeenCalled();
+            expect(res.status).toBe(200);
+            expect(requireMfaIfEnrolled).not.toHaveBeenCalled();
+            expect(saveUserApiKey).toHaveBeenCalled();
         });
 
         it("saves a Bedrock key together with its normalized region", async () => {
@@ -2130,8 +2120,41 @@ describe("user.routes", () => {
         });
     });
 
-    // ── GET /user/mcp-connectors/oauth/callback (popup hand-off page) ─────
+    // ── GET /user/mcp-connectors/oauth/callback (relay to the web app) ────
     describe("GET /user/mcp-connectors/oauth/callback", () => {
+        it("relays only the OAuth parameters to the web app's finish route", async () => {
+            const res = await request(app).get(
+                "/user/mcp-connectors/oauth/callback?state=s&code=c&extra=x",
+            );
+
+            expect(res.status).toBe(303);
+            const location = new URL(res.headers.location);
+            expect(location.pathname).toBe(
+                "/api/user/mcp-connectors/oauth/finish",
+            );
+            expect([...location.searchParams.keys()]).toEqual(["state", "code"]);
+            expect(res.headers["cache-control"]).toBe("no-store");
+            expect(res.headers["referrer-policy"]).toBe("no-referrer");
+        });
+
+        it("relaxes COOP on the relay so window.opener reaches the finish page", async () => {
+            const res = await request(app).get(
+                "/user/mcp-connectors/oauth/callback?state=s&code=c",
+            );
+
+            // Browsers apply COOP to every response in a navigation,
+            // redirects included. Helmet's default of same-origin on this
+            // hop would sever window.opener before the finish page loads,
+            // whatever that page's own header says.
+            expect(res.status).toBe(303);
+            expect(res.headers["cross-origin-opener-policy"]).toBe(
+                "unsafe-none",
+            );
+        });
+    });
+
+    // ── GET /user/mcp-connectors/oauth/finish (popup hand-off page) ───────
+    describe("GET /user/mcp-connectors/oauth/finish", () => {
         // The 400 path (missing state/code) renders the same popup HTML via
         // the same header helper as the success path, without needing any
         // real OAuth machinery — so it is the regression probe for both.
@@ -2140,9 +2163,9 @@ describe("user.routes", () => {
                 .spyOn(console, "error")
                 .mockImplementation(() => undefined);
 
-            const res = await request(app).get(
-                "/user/mcp-connectors/oauth/callback",
-            );
+            const res = await request(app)
+                .get("/user/mcp-connectors/oauth/finish")
+                .set(...AUTH);
 
             expect(res.status).toBe(400);
             // Load-bearing: helmet's default COOP of same-origin would sever
@@ -2187,10 +2210,12 @@ describe("user.routes", () => {
             // JSON literal additionally escapes "<" as \u003c — so a
             // </script><script>… payload can neither be reflected nor close
             // the legitimate script element.
-            const res = await request(app).get(
-                "/user/mcp-connectors/oauth/callback?error=" +
-                    encodeURIComponent("</script><script>evil()</script>"),
-            );
+            const res = await request(app)
+                .get(
+                    "/user/mcp-connectors/oauth/finish?error=" +
+                        encodeURIComponent("</script><script>evil()</script>"),
+                )
+                .set(...AUTH);
 
             expect(res.status).toBe(400);
             expect(res.text).not.toContain("evil()");

@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   automation: vi.fn(),
   update: vi.fn(),
   members: vi.fn(),
-  workflows: vi.fn(),
+  skills: vi.fn(),
   playbooks: vi.fn(),
   push: vi.fn(),
   workspace: {
@@ -35,7 +35,7 @@ vi.mock("@/app/lib/mikeApi", () => ({
   getIntakeAutomation: mocks.automation,
   updateIntakeAutomation: mocks.update,
   getIntakeMembers: mocks.members,
-  listWorkflows: mocks.workflows,
+  listSkills: mocks.skills,
   listPlaybooks: mocks.playbooks,
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
@@ -117,7 +117,7 @@ const SAVE_WAIT = { timeout: 2500 };
 /** The API: keeps each update's rules, naming what it can open. */
 let server: IntakeAutomationSettings;
 const NAMES: Record<string, string> = {
-  "workflow:wf-1": "NDA first pass",
+  "skill:wf-1": "NDA first pass",
   "playbook:pb-1": "Supplier NDA playbook",
 };
 function applyUpdate(update: IntakeAutomationUpdate) {
@@ -173,13 +173,13 @@ beforeEach(() => {
   server = settings([rule("The request is about an NDA", "lawyer-a")]);
   mocks.automation.mockImplementation(async () => server);
   mocks.members.mockResolvedValue(members);
-  mocks.workflows.mockResolvedValue([
+  mocks.skills.mockResolvedValue([
     {
       id: "wf-1",
       is_system: false,
       metadata: { title: "NDA first pass", type: "assistant" },
     },
-    // A catalog workflow isn't the organization's to run.
+    // A catalog skill isn't the organization's to run.
     {
       id: "catalog",
       is_system: true,
@@ -208,7 +208,7 @@ describe("IntakeRules", () => {
       "Preprocessing rule",
     ])
       expect(screen.getByText(column)).toBeInTheDocument();
-    expect(mocks.workflows).toHaveBeenCalledWith("assistant", "org-a");
+    expect(mocks.skills).toHaveBeenCalledWith("assistant", "org-a");
     expect(mocks.playbooks).toHaveBeenCalledWith("org-a");
     expect(
       screen.getByRole("button", { name: "Rule 1 AI preprocessing: No" }),
@@ -233,7 +233,7 @@ describe("IntakeRules", () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it("turns preprocessing on and attaches a workflow or playbook, saving each change", async () => {
+  it("turns preprocessing on and attaches a skill or playbook, saving each change", async () => {
     const user = userEvent.setup();
     render(<IntakeRules orgId="org-a" />);
     await table();
@@ -252,7 +252,7 @@ describe("IntakeRules", () => {
       name: "Rule 1 preprocessing rule: None",
     });
     await user.click(picker);
-    // The organization's assistant workflows and playbooks, not the catalog's.
+    // The organization's assistant skills and playbooks, not the catalog's.
     expect(screen.queryByRole("menuitemradio", { name: "Catalog" })).toBeNull();
     expect(
       screen.getByRole("menuitemradio", { name: "NDA first pass" }),
@@ -296,9 +296,9 @@ describe("IntakeRules", () => {
     expect(screen.getByText("No")).toHaveClass("bg-gray-100", "rounded-full");
   });
 
-  it("shows the rules while the workflows and playbooks are still being listed", async () => {
+  it("shows the rules while the skills and playbooks are still being listed", async () => {
     const user = userEvent.setup();
-    mocks.workflows.mockReturnValue(new Promise(() => {}));
+    mocks.skills.mockReturnValue(new Promise(() => {}));
     mocks.playbooks.mockReturnValue(new Promise(() => {}));
     server = settings([
       rule("NDAs", "lawyer-a", {
@@ -312,7 +312,7 @@ describe("IntakeRules", () => {
     ]);
     render(<IntakeRules orgId="org-a" />);
     expect(await table()).toHaveValue("NDAs");
-    // A rule names its own workflow or playbook until the lists arrive.
+    // A rule names its own skill or playbook until the lists arrive.
     await user.click(
       screen.getByRole("button", {
         name: "Rule 1 preprocessing rule: Supplier NDA playbook",
@@ -322,7 +322,7 @@ describe("IntakeRules", () => {
       2,
     );
   });
-  it("names a workflow or playbook the admin can't open as such", async () => {
+  it("names a skill or playbook the admin can't open as such", async () => {
     server = settings([
       rule("NDAs", "lawyer-a", {
         preprocess: true,
@@ -486,8 +486,8 @@ describe("IntakeRules", () => {
     expect(condition).toHaveValue("Employment and leases");
   });
 
-  it("still shows the rules when workflows and playbooks can't be listed", async () => {
-    mocks.workflows.mockRejectedValue(new Error("Unavailable"));
+  it("still shows the rules when skills and playbooks can't be listed", async () => {
+    mocks.skills.mockRejectedValue(new Error("Unavailable"));
     server = settings([rule("NDAs", "lawyer-a", { preprocess: true })]);
     render(<IntakeRules orgId="org-a" />);
     await table();
@@ -495,7 +495,7 @@ describe("IntakeRules", () => {
       screen.getByRole("button", { name: "Rule 1 preprocessing rule: None" }),
     );
     expect(
-      screen.getByText("Couldn’t load every workflow and playbook."),
+      screen.getByText("Couldn’t load every skill and playbook."),
     ).toBeInTheDocument();
   });
 

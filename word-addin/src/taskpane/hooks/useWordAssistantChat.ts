@@ -174,6 +174,8 @@ interface UseWordAssistantChatOptions {
   wordDocumentId: string;
   wordChatStorage: WordChatStorageMode;
   wordChatOwnerId: string;
+  /** "personal" or an organization id: the workspace a new chat starts in. */
+  workspace: string;
   editApplyMode: "direct" | "approval";
   editController: WordEditStreamController;
 }
@@ -187,6 +189,7 @@ export function useWordAssistantChat({
   wordDocumentId,
   wordChatStorage,
   wordChatOwnerId,
+  workspace,
   editApplyMode,
   editController,
 }: UseWordAssistantChatOptions): WordAssistantChatController {
@@ -342,7 +345,7 @@ export function useWordAssistantChat({
               role: "user",
               content: text,
               files: submission.files,
-              workflow: submission.workflow,
+              skill: submission.skill,
               playbook: submission.playbook,
             }
           : null;
@@ -840,7 +843,7 @@ export function useWordAssistantChat({
                           ? assistantContentForModel(message)
                           : message.content,
                       files: message.files,
-                      workflow: message.workflow,
+                      skill: message.skill,
                       playbook: message.playbook,
                     })),
                     documentContext,
@@ -850,6 +853,7 @@ export function useWordAssistantChat({
                     wordDocumentId,
                     documentName: readCurrentDocumentName(),
                     wordChatStorage,
+                    workspace,
                     editApplyMode,
                   },
                   onStreamText,
@@ -1059,11 +1063,16 @@ export function useWordAssistantChat({
                     const sameChat =
                       mountedRef.current &&
                       generation === sessionGenerationRef.current;
-                    notifyInfo(
-                      sameChat
-                        ? "A newer message was sent after this one, so Retry no longer applies to it."
-                        : "This chat has changed. Open the original chat to check its answer.",
-                    );
+                    if (sameChat)
+                      notifyInfo(
+                        "Message replaced",
+                        "A newer message was sent after this one, so Retry no longer applies to it.",
+                      );
+                    else
+                      notifyInfo(
+                        "This chat has changed",
+                        "Open the original chat to check its answer.",
+                      );
                     return;
                   }
                   if (sendingRef.current || isResponseLoadingRef.current) {
@@ -1181,6 +1190,7 @@ export function useWordAssistantChat({
       wordChatOwnerId,
       wordChatStorage,
       wordDocumentId,
+      workspace,
     ],
   );
 

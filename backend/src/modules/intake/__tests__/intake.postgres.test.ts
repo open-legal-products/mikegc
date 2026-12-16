@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { shippedMigration } from "../../../__tests__/helpers/shippedMigration";
 const container = process.env.MIKE_TEST_POSTGRES_CONTAINER;
 const database = `mike_intake_${process.pid}_${Date.now()}`;
 const uid = (n: number) =>
@@ -28,8 +29,9 @@ const sql = (input: string) =>
     stdio: ["pipe", "pipe", "pipe"],
   }).trim();
 const json = (query: string) => JSON.parse(sql(query));
-const migration = (name: string) =>
-  readFileSync(resolve(`migrations/${name}`), "utf8");
+// The intake migrations replayed below were written before workflows became
+// skills, and the database they are replayed over is built from schema.sql.
+const migration = shippedMigration;
 /** A versioned command wrapper, e.g. intake_resolve_request. */
 const cmd = (
   name: string,
@@ -171,8 +173,8 @@ describe.skipIf(!container)("intake real PostgreSQL transactions", () => {
     sql(migration("20261112_04_intake_update_expected_version.sql"));
     sql(migration("20261112_05_intake_thread_claim.sql"));
     sql(migration("20261112_05_intake_thread_claim.sql"));
-    sql(migration("20261112_06_intake_side_effect_guards.sql"));
-    sql(migration("20261112_06_intake_side_effect_guards.sql"));
+    sql(migration("20261216_01_intake_side_effect_guards.sql"));
+    sql(migration("20261216_01_intake_side_effect_guards.sql"));
   }, 90000);
   afterAll(() => {
     execFileSync("docker", [
@@ -1091,7 +1093,7 @@ describe.skipIf(!container)("intake real PostgreSQL transactions", () => {
     sql(migration("20261111_02_intake_edit_preserves_unread.sql"));
     sql(migration("20261112_04_intake_update_expected_version.sql"));
     sql(migration("20261112_05_intake_thread_claim.sql"));
-    sql(migration("20261112_06_intake_side_effect_guards.sql"));
+    sql(migration("20261216_01_intake_side_effect_guards.sql"));
   };
   it("backfills legacy requests from their creator's profile", () => {
     beforeReplay();

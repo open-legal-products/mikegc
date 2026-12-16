@@ -24,7 +24,6 @@ import {
 import type {
   ActiveWordTurn,
   Chat,
-  Document,
   Message,
   WordDocumentEdit,
 } from "../types";
@@ -55,7 +54,7 @@ async function recheckSession(): Promise<void> {
   if (outcome.kind === "refreshed") {
     // Screens that failed on the unchecked 401 load again by themselves.
     announceSessionRecovered();
-    notifySuccess("You're signed back in.");
+    notifySuccess("You're signed back in");
     return;
   }
   if (outcome.kind === "expired") {
@@ -94,21 +93,22 @@ configureMikeApiClient({
 
 export {
   createQuickAction,
-  createWorkflow,
-  deleteWorkflow,
-  deleteWorkflowAsset,
+  createSkill,
+  deleteSkill,
+  deleteSkillAsset,
   failedUploadMessage,
   getApiKeyStatus,
   getLibrary,
   getLibraryFolderChildren,
   getProjectDirectoryLevel,
   getUserProfile,
-  getWorkflowAssetUrl,
+  getSkillAssetUrl,
+  listOrgs,
   listProjects,
   listQuickActions,
   listPlaybooks,
-  listWorkflowAssets,
-  listWorkflows,
+  listSkillAssets,
+  listSkills,
   postWordChatToolResult,
   readSSE,
   streamWordChat,
@@ -116,45 +116,21 @@ export {
   stopWordChatTurn,
   updateLastSelectedChatModel,
   updateLastSelectedReasoningLevel,
-  updateWorkflow,
+  updateSkill,
   updateQuickAction,
   UploadBatchError,
-  uploadWorkflowAsset,
-  uploadStandaloneDocument,
   uploadStandaloneDocuments,
-  uploadWorkflowAssets,
-  uploadWorkflowAssetVersion,
+  uploadSkillAssets,
+  uploadSkillAssetVersion,
 } from "./client";
 export type {
   ApiKeyStatus,
+  Org,
+  RequestWorkspace,
   UploadOutcome,
   UploadProgress,
   UploadRequestOptions,
 } from "./client";
-
-/**
- * List a project's documents (GET /projects/:id/documents). The base client
- * exposes no wrapper for this endpoint (the web app reads project.documents off
- * GET /projects/:id instead), so this thin helper reuses the SAME configured
- * auth + 401-refresh transport as the rest of the client rather than
- * re-declaring a bespoke HTTP layer — and keeps the add-in on the exact same
- * endpoint it has always called.
- */
-export async function listProjectDocuments(
-  projectId: string,
-): Promise<Document[]> {
-  const res = await fetchWithRefresh(
-    `${BASE_URL}/projects/${projectId}/documents`,
-    {
-      cache: "no-store",
-      headers: { Accept: "application/json", ...(await getAuthHeaders()) },
-    },
-  );
-  if (!res.ok) {
-    throw await responseError(res, `/projects/${projectId}/documents`, "GET", "documents.directory");
-  }
-  return res.json() as Promise<Document[]>;
-}
 
 interface OllamaModelOption {
   id: string;
@@ -181,7 +157,7 @@ interface WordChatServerMessage {
   role: "user" | "assistant";
   content: string | unknown[] | null;
   files?: { filename: string; document_id?: string }[] | null;
-  workflow?: { id: string; title: string } | null;
+  skill?: { id: string; title: string } | null;
   playbook?: { id: string; title: string } | null;
   citations?: unknown;
   edits?: unknown;
@@ -264,9 +240,12 @@ export async function listCloudWordChats(
   limit: number,
   offset = 0,
   signal?: AbortSignal,
+  /** "personal" or an organization id: only that workspace's chats. */
+  workspace = "personal",
 ): Promise<Chat[]> {
   const params = new URLSearchParams({
     document_id: documentId,
+    workspace,
     limit: String(limit),
     offset: String(offset),
   });
@@ -317,7 +296,7 @@ export async function getCloudWordChat(
           role: "user",
           content: typeof message.content === "string" ? message.content : "",
           files: message.files ?? undefined,
-          workflow: message.workflow ?? undefined,
+          skill: message.skill ?? undefined,
           playbook: message.playbook ?? undefined,
         };
       }

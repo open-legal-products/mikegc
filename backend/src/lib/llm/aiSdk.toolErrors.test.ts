@@ -71,6 +71,16 @@ describe("success path is untouched", () => {
     expect(model.doStreamCalls.length).toBe(2);
   });
 
+  it("cache regression: preserves provider-reported cache reads and writes", async () => {
+    const end = finish("stop");
+    if (end.type !== "finish") throw Error("expected finish");
+    end.usage = { ...end.usage, inputTokens: { total: 10, noCache: 2, cacheRead: 5, cacheWrite: 3 } };
+    const model = await makeModel([step(...text("done"), end)]);
+    const onUsage = vi.fn();
+    await streamAiSdk({ ...base, callbacks: { onUsage } }, config(model));
+    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 5, cacheWriteTokens: 3 }, "stop");
+  });
+
   it("reports each step's tokens and finish reason to onUsage", async () => {
     const model = await makeModel([
       callStep("c1", "read_document", { doc_id: "doc-0" }),
@@ -87,8 +97,20 @@ describe("success path is untouched", () => {
     ]);
   });
 
+  it.each([false, true])("sends a source breakpoint only when the adapter supports it (%s)", async (supported) => {
+    const model = await makeModel([textStep("done")]);
+    await streamAiSdk({ ...base, tools: [],
+      messages: [{ role: "user", content: "Source\nInstructions" }], sourcePrefixLength: 6,
+    }, { ...config(model), anthropicCachePoint: supported });
+    const user = model.doStreamCalls[0].prompt.find(message => message.role === "user");
+    expect(user?.content).toEqual(supported ? [
+      { type: "text", text: "Source", providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } } },
+      { type: "text", text: "\nInstructions" },
+    ] : [{ type: "text", text: "Source\nInstructions" }]);
+  });
+
   it("delivers a terminal notice separately from model text when the caller supports it", async () => {
-    const truncated = 'Answer [1].\n<CITATIONS>[{"ref":1,"quote":"cut';
+    const truncated = "Answer [1] that was cut mid-sen";
     const model = await makeModel([step(...text(truncated), finish("length"))]);
     const callbacks = { onContentDelta: vi.fn(), onStopNotice: vi.fn() };
 
@@ -340,6 +362,7 @@ describe("a genuine execute() failure ends the turn with its ORIGINAL instance",
       textStep("must never be requested"),
     ]);
     const pause = new AssistantStreamAskInputsPause();
+    const onUsage = vi.fn();
     let caught: unknown;
     try {
       await streamAiSdk(
@@ -348,6 +371,7 @@ describe("a genuine execute() failure ends the turn with its ORIGINAL instance",
           runTools: async () => {
             throw pause;
           },
+          callbacks: { onUsage },
         },
         config(model),
       );
@@ -358,6 +382,77 @@ describe("a genuine execute() failure ends the turn with its ORIGINAL instance",
     await tick();
     await tick();
     expect(model.doStreamCalls.length).toBe(1);
+    // The pausing step's model call was made and is billed: reported once,
+    // as a step with none to follow.
+    expect(onUsage.mock.calls).toEqual([
+      [{ inputTokens: 10, outputTokens: 5 }, "interrupted"],
+    ]);
+  });
+
+  it("a step whose tools fail still reports its tokens, after the steps that finished", async () => {
+    const model = await makeModel([
+      callStep("c1", "read_document", { doc_id: "doc-0" }),
+      callStep("c2", "read_document", { doc_id: "doc-1" }),
+      textStep("must never be requested"),
+    ]);
+    const failure = new Error("The document store is down.");
+    const onUsage = vi.fn();
+    let batches = 0;
+    await expect(
+      streamAiSdk(
+        {
+          ...base,
+          runTools: async (calls) => {
+            if (++batches === 2) throw failure;
+            return okRunTools(calls);
+          },
+          callbacks: { onUsage },
+        },
+        config(model),
+      ),
+    ).rejects.toBe(failure);
+    await tick();
+    expect(model.doStreamCalls.length).toBe(2);
+    expect(onUsage.mock.calls).toEqual([
+      [{ inputTokens: 10, outputTokens: 5 }, "tool-calls"],
+      [{ inputTokens: 10, outputTokens: 5 }, "interrupted"],
+    ]);
+  });
+
+  it("a stop during a step's tools reports the step's tokens once", async () => {
+    const model = await makeModel([
+      callStep("c1", "read_document", { doc_id: "doc-0" }),
+      textStep("must never be requested"),
+    ]);
+    const stop = new AbortController();
+    const onUsage = vi.fn();
+    await expect(
+      streamAiSdk(
+        {
+          ...base,
+          abortSignal: stop.signal,
+          runTools: async (calls) => {
+            stop.abort();
+            return okRunTools(calls);
+          },
+          callbacks: { onUsage },
+        },
+        config(model),
+      ),
+    ).rejects.toSatisfy(readsAsCancel);
+    await tick();
+    expect(model.doStreamCalls.length).toBe(1);
+    expect(onUsage).toHaveBeenCalledTimes(1);
+    expect(onUsage.mock.calls[0][0]).toEqual({ inputTokens: 10, outputTokens: 5 });
+  });
+
+  it("a model call that fails before it finishes reports no tokens", async () => {
+    const model = await makeModel([new Error("upstream unavailable")]);
+    const onUsage = vi.fn();
+    await expect(
+      streamAiSdk({ ...base, runTools: okRunTools, callbacks: { onUsage } }, config(model)),
+    ).rejects.toThrow();
+    expect(onUsage).not.toHaveBeenCalled();
   });
 
   it("a non-Error rejection is wrapped in an Error carrying its text", async () => {

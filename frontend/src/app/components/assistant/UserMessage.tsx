@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ClipboardCheck, Waypoints } from "lucide-react";
+import { PlaybookSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import { playbookPath } from "../playbooks/PlaybookTable";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
 import { IntakePill } from "./IntakePill";
+import { SkillSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import type { MessageFile } from "../shared/types";
 import { LIQUID_GLASS_FLAT_CLASS, ExcerptModalUI, ExcerptPillUI } from "@mike/ui";
 import {
@@ -16,24 +17,24 @@ import {
 interface Props {
     content: string;
     files?: MessageFile[];
-    workflow?: { id: string; title: string };
+    skill?: { id: string; title: string };
     /** The playbook this message ran; its pill links to the playbook. */
     playbook?: { id: string; title: string };
     /** The intake request this message processed. */
     intake?: { id: string; title: string };
     onFileClick?: (file: MessageFile) => void;
-    /** Reveals the workflow this message ran, in the workflow modal. */
-    onWorkflowClick?: (workflow: { id: string; title: string }) => void;
+    /** Reveals the skill this message ran, in the skill modal. */
+    onSkillClick?: (skill: { id: string; title: string }) => void;
 }
 
 export function UserMessage({
     content,
     files,
-    workflow,
+    skill,
     playbook,
     intake,
     onFileClick,
-    onWorkflowClick,
+    onSkillClick,
 }: Props) {
     const hasFiles = files && files.length > 0;
     // Passages quoted from an earlier response travel as leading blockquotes;
@@ -51,7 +52,7 @@ export function UserMessage({
                         {body}
                     </p>
                 )}
-                {(workflow ||
+                {(skill ||
                     playbook ||
                     intake ||
                     hasFiles ||
@@ -66,25 +67,25 @@ export function UserMessage({
                                 onOpen={() => setOpenExcerpt(excerpt)}
                             />
                         ))}
-                        {workflow && (
+                        {skill && (
                             <div className="inline-flex items-center gap-1 pl-2 pr-2.5 py-0.5 rounded-full text-xs bg-blue-600 text-white shadow border border-blue-600">
-                                {onWorkflowClick ? (
+                                {onSkillClick ? (
                                     <button
                                         type="button"
-                                        onClick={() => onWorkflowClick(workflow)}
-                                        aria-label={`Open workflow ${workflow.title}`}
+                                        onClick={() => onSkillClick(skill)}
+                                        aria-label={`Open skill ${skill.title}`}
                                         className="inline-flex min-w-0 items-center gap-1 rounded-full transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                                     >
-                                        <Waypoints className="h-2.5 w-2.5 shrink-0" />
+                                        <SkillSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
                                         <span className="max-w-[140px] truncate">
-                                            {workflow.title}
+                                            {skill.title}
                                         </span>
                                     </button>
                                 ) : (
                                     <>
-                                        <Waypoints className="h-2.5 w-2.5 shrink-0" />
+                                        <SkillSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
                                         <span className="max-w-[140px] truncate">
-                                            {workflow.title}
+                                            {skill.title}
                                         </span>
                                     </>
                                 )}
@@ -96,7 +97,7 @@ export function UserMessage({
                                 aria-label={`Open playbook ${playbook.title}`}
                                 className="inline-flex min-w-0 items-center gap-1 rounded-full border border-slate-700 bg-slate-700 py-0.5 pl-2 pr-2.5 text-xs text-white shadow transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
                             >
-                                <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
+                                <PlaybookSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
                                 <span className="max-w-[140px] truncate">
                                     {playbook.title}
                                 </span>

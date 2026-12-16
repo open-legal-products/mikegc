@@ -90,7 +90,7 @@ vi.mock("./ChatInput", () => ({
         onDocumentClick?: (document: Document) => void;
         ref?: Ref<ChatInputHandle>;
     }) => {
-        useImperativeHandle(ref, () => ({ addDoc, addFiles: vi.fn(), addExcerpt: vi.fn(), startWorkflow: vi.fn(), startWorkflowDocumentSelection: vi.fn(), attachPlaybook, startIntake }));
+        useImperativeHandle(ref, () => ({ addDoc, addFiles: vi.fn(), addExcerpt: vi.fn(), startSkill: vi.fn(), startSkillDocumentSelection: vi.fn(), attachPlaybook, startIntake }));
         return <button onClick={() => onDocumentClick?.(spreadsheet)}>
             Open Budget.xlsx
         </button>;
@@ -119,9 +119,10 @@ vi.mock("@/app/contexts/WorkspaceContext", async (importOriginal) => {
 vi.mock("@/app/contexts/AuthContext", () => ({
     useAuth: () => ({ user: { id: "user-1", email: "user@example.com" } }),
 }));
-vi.mock("@/app/contexts/UserProfileContext", () => ({
-    useUserProfile: () => ({ profile: null }),
-}));
+vi.mock("@/app/contexts/UserProfileContext", () => {
+    const useUserProfile = () => ({ profile: null });
+    return { useUserProfile, useOptionalUserProfile: useUserProfile };
+});
 vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/app/lib/mikeApi")>()),
     listDocumentVersions: vi.fn(),
@@ -191,8 +192,8 @@ vi.mock("./QuickActionsModal", () => ({
     QuickActionsModal: ({ open }: { open: boolean }) =>
         open ? <div>Quick actions modal</div> : null,
 }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("./ChatAccessModal", () => ({
     ChatAccessModal: ({ open }: { open: boolean }) =>
@@ -213,7 +214,7 @@ function renderView(
     onNewChat = vi.fn(),
 ) {
     render(
-        <PageChromeContext.Provider value={{ mobileActionsContainer }}>
+        <PageChromeContext.Provider value={{ mobileActionsContainer, mobileBackContainer: null }}>
             <ChatView
                 chatId="chat-1"
                 onInitialSubmit={onInitialSubmit}
@@ -277,7 +278,7 @@ describe("ChatView streaming scroll controls", () => {
 
     function view(chunk = "Answer", initial = false) {
         return (
-            <PageChromeContext.Provider value={{ mobileActionsContainer: null }}>
+            <PageChromeContext.Provider value={{ mobileActionsContainer: null, mobileBackContainer: null }}>
                 <ChatView
                     chatId="chat-1"
                     chat={activeChat}
@@ -309,7 +310,7 @@ describe("ChatView streaming scroll controls", () => {
 
     it("reveals a resumed transcript even when every animation frame receives another chunk", () => {
         const transcript = (chunk: string, chatLoading = false) => (
-            <PageChromeContext.Provider value={{ mobileActionsContainer: null }}>
+            <PageChromeContext.Provider value={{ mobileActionsContainer: null, mobileBackContainer: null }}>
                 <ChatView
                     chatId="chat-1"
                     chatLoading={chatLoading}
@@ -506,9 +507,11 @@ describe("ChatView header actions", () => {
         const onNewChat = vi.fn();
         renderView(cancel, [], null, undefined, onNewChat);
 
+        // 12px from the top and the right: the middle of the group is then
+        // on the line of the sidebar's toggle.
         expect(
             document.querySelector('[data-slot="chat-header-actions"]'),
-        ).toHaveClass("top-4.5");
+        ).toHaveClass("top-3", "right-3");
         expect(
             document.querySelector('[data-slot="chat-messages-content"]'),
         ).toHaveStyle({ paddingTop: "76px" });
@@ -559,7 +562,7 @@ describe("ChatView header actions", () => {
         const handleChat = vi.fn().mockResolvedValue("chat-2");
         const view = (chatLoading: boolean, messages: Message[]) => (
             <PageChromeContext.Provider
-                value={{ mobileActionsContainer: null }}
+                value={{ mobileActionsContainer: null, mobileBackContainer: null }}
             >
                 <ChatView
                     chatId="chat-2"
@@ -789,7 +792,7 @@ describe("Excel attachment previews", () => {
 it("keeps an initial attachment preview open when the first message arrives", async () => {
     const initialSubmit = vi.fn();
     const view = (messages: Message[], initial: boolean) => (
-        <PageChromeContext.Provider value={{ mobileActionsContainer: null }}>
+        <PageChromeContext.Provider value={{ mobileActionsContainer: null, mobileBackContainer: null }}>
             <ChatView
                 messages={messages}
                 isResponseLoading={false}
@@ -827,7 +830,7 @@ it("suspends inactive spreadsheet tabs in the assistant side panel", async () =>
 
 describe("ChatView composer gating", () => {
     const view = (accessResolved: boolean) => (
-        <PageChromeContext.Provider value={{ mobileActionsContainer: null }}>
+        <PageChromeContext.Provider value={{ mobileActionsContainer: null, mobileBackContainer: null }}>
             <ChatView
                 chatId="chat-1"
                 chat={activeChat}
@@ -867,7 +870,7 @@ describe("rejected API key", () => {
         const onDismiss = vi.fn();
         render(
             <PageChromeContext.Provider
-                value={{ mobileActionsContainer: null }}
+                value={{ mobileActionsContainer: null, mobileBackContainer: null }}
             >
                 <ChatView
                     chatId="chat-1"
@@ -921,7 +924,7 @@ describe("rejected API key", () => {
     it("stays hidden while no key has been rejected", () => {
         render(
             <PageChromeContext.Provider
-                value={{ mobileActionsContainer: null }}
+                value={{ mobileActionsContainer: null, mobileBackContainer: null }}
             >
                 <ChatView
                     chatId="chat-1"

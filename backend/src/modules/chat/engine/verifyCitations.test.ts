@@ -10,6 +10,7 @@ vi.mock("../../../lib/storage", () => ({ downloadFile: vi.fn() }));
 
 import {
   locateQuote,
+  createQuoteVerifier,
   verifyQuoteAgainstSource,
   caseSourceCache,
   verifyCaseCitationAnnotation,
@@ -29,7 +30,7 @@ function fetcherFor(map: Record<string, string>) {
   return async (docId: string) => map[docId] ?? "";
 }
 
-function docAnnotation(quotes: { page: number | string; quote: string }[]) {
+function docAnnotation(quote: string) {
   return {
     type: "citation_data",
     kind: "document" as const,
@@ -37,9 +38,8 @@ function docAnnotation(quotes: { page: number | string; quote: string }[]) {
     doc_id: "doc-1",
     document_id: "uuid-1",
     filename: "lease.pdf",
-    page: quotes[0]?.page ?? 1,
-    quote: quotes[0]?.quote ?? "",
-    quotes,
+    page: 1,
+    quote,
   };
 }
 
@@ -88,6 +88,74 @@ describe("verifyQuoteAgainstSource", () => {
     expect(SOURCE.slice(v.start_char, v.end_char)).toBe(v.source_excerpt);
   });
 
+  it("word hyphenated at a line end → verified with the exact source excerpt", () => {
+    // PDF text keeps the line break; the model quotes the word joined.
+    const source = "The Supplier shall provide full indem-\nnification to the Customer.";
+    const v = verifyQuoteAgainstSource(source, "full indemnification to the Customer");
+    expect(v.verified).toBe(true);
+    expect(v.needs_correction).toBe(true);
+    expect(v.source_excerpt).toBe("full indem-\nnification to the Customer");
+    expect(source.slice(v.start_char, v.end_char)).toBe(v.source_excerpt);
+  });
+
+  // Ported from #659: compounds, ranges and German syllable breaks, plus each
+  // line-break form and hyphen character a PDF extractor can produce.
+  it.each([
+    ["clause-7.5-\n     transactions below", "clause-7.5-transactions below"],
+    ["under § 12-\n14 of the Act", "under § 12-14 of the Act"],
+    ["from 1998-\r\n2001 inclusive", "from 1998-2001 inclusive"],
+    ["under § 12\u2011\n14 of the Act", "under § 12\u201114 of the Act"],
+    ["die Prüfung vorzuneh-\rmen", "die Prüfung vorzunehmen"],
+    ["an ter\u00ad\nmination notice", "an termination notice"],
+    ["a clause\u2010\r\nbased review", "a clause\u2010based review"],
+    ["full indem\u2011  \n    nification", "full indemnification"],
+    ["the cafe\u0301-\nteria lease", "the cafe\u0301teria lease"],
+    ["данное обяза-\nтельство", "данное обязательство"],
+    ["the notice period-\nextension applies", "the notice, period-extension applies"],
+  ])("line-end hyphenation %j is quoted as %j → verified", (source, quote) => {
+    expect(verifyQuoteAgainstSource(source, quote)).toMatchObject({
+      verified: true,
+      source_excerpt: source,
+    });
+  });
+
+  // A false "verified" is worse than a miss: joining is limited to one line
+  // break inside a word, and a hyphen may only vanish between letters.
+  it.each([
+    ["see pp. 3-\n7 of the report", "see pp. 37 of the report"],
+    ["see pp. 3-\r\n7 of the report", "see pp. 37 of the report"],
+    ["see pp. 3\u00ad\n7 of the report", "see pp. 37 of the report"],
+    ["under § 12\u2011\n14 of the Act", "under § 1214 of the Act"],
+    ["the fee is 3-\n7 percent", "the fee is, 37 percent"],
+    ["Article 5-\nbis applies", "Article 5bis applies"],
+    ["Term ends 2024-\n\nRenewal at option", "Term ends 2024-Renewal at option"],
+    ["full indem-\r\n\r\nnification", "full indemnification"],
+    ["full indem-\n   \n  nification", "full indemnification"],
+    ["full indem-\n\n[Page 2]\nnification", "full indemnification"],
+    ["the term\u2014\nrenewal applies", "the termrenewal applies"],
+    ["the Lease -\nsee clause 4", "the Lease-see clause 4"],
+  ])("%j quoted as %j must NOT verify", (source, quote) => {
+    expect(verifyQuoteAgainstSource(source, quote).verified).toBe(false);
+  });
+
+  it("one shared verifier serves each tier its own cached index", () => {
+    const verify = createQuoteVerifier(
+      "The Tenant shall pay rent.\nfull indem-\nnification applies; see pp. 3-\n" +
+        "7 of the report; the notice period-\nextension applies; § 12-\n14 applies.",
+    );
+    // Order matters: every tier reuses indexes built for the calls before it.
+    expect(
+      [
+        "the tenant shall pay rent",
+        "full indemnification applies",
+        "see pp. 37 of the report",
+        "§ 12-14 applies",
+        "the notice, period-extension applies",
+        "see pp. 3-7 of the report",
+      ].map((quote) => verify(quote).verified),
+    ).toEqual([true, true, false, true, true, true]);
+  });
+
   it("fabricated quote → unverified with no offsets", () => {
     const v = verifyQuoteAgainstSource(SOURCE, "The Tenant waives all rights.");
     expect(v.verified).toBe(false);
@@ -102,6 +170,25 @@ describe("verifyQuoteAgainstSource", () => {
       verifyQuoteAgainstSource("Document could not be read.", "anything")
         .verified,
     ).toBe(false);
+  });
+
+  // Punctuation tolerance must not turn a range or identifier into another
+  // number: a dash between digits survives, as one canonical hyphen.
+  it.each([
+    ["see pp. 3-7 of the report", "see pp. 37 of the report"],
+    ["see pp. 3\u20137 of the report", "see pp. 37 of the report"],
+    ["Case No. 21-1234 was filed", "Case No. 211234 was filed"],
+    ["dated 2024-01-15 below", "dated 20240115 below"],
+  ])("%j quoted as %j must NOT verify", (source, quote) => {
+    expect(verifyQuoteAgainstSource(source, quote).verified).toBe(false);
+  });
+
+  it("a digit range still matches across dash styles and punctuation drift", () => {
+    const source = "Clause 4 applies, see pp. 3\u20137 of the report.";
+    expect(verifyQuoteAgainstSource(source, "see pp. 3-7, of the report")).toMatchObject({
+      verified: true,
+      source_excerpt: "see pp. 3\u20137 of the report",
+    });
   });
 
   it("cross-page [[PAGE_BREAK]] quote → each segment verified independently", () => {
@@ -192,96 +279,66 @@ describe("verifyQuoteAgainstSource", () => {
 describe("verifyDocumentCitationAnnotation", () => {
   const fetcher = fetcherFor({ "doc-1": SOURCE });
 
-  it("marks a verified quote and attaches per-quote offsets", async () => {
+  it("marks a verified quote and attaches its offsets", async () => {
     const ann = (await verifyDocumentCitationAnnotation(
-      docAnnotation([{ page: 1, quote: "The Tenant shall pay rent" }]),
+      docAnnotation("The Tenant shall pay rent"),
       fetcher,
     )) as Record<string, unknown>;
     expect(ann.verified).toBe(true);
-    const quotes = ann.quotes as { verification: { verified: boolean } }[];
-    expect(quotes[0].verification.verified).toBe(true);
+    expect(ann.verification).toMatchObject({
+      verified: true,
+      start_char: expect.any(Number),
+    });
   });
 
   it("corrects a drifted quote by swapping in the exact source excerpt", async () => {
     const ann = (await verifyDocumentCitationAnnotation(
-      docAnnotation([{ page: 1, quote: "the  TENANT shall pay rent" }]),
+      docAnnotation("the  TENANT shall pay rent"),
       fetcher,
     )) as Record<string, unknown>;
     expect(ann.verified).toBe(true);
-    const quotes = ann.quotes as {
-      quote: string;
-      verification: { verified: boolean; source_excerpt: string };
-    }[];
-    expect(quotes[0].verification.verified).toBe(true);
-    expect(quotes[0].verification).not.toHaveProperty("needs_correction");
+    expect(ann.verification).toMatchObject({ verified: true });
+    expect(ann.verification).not.toHaveProperty("needs_correction");
     // The displayed quote is swapped to the true source text.
-    expect(quotes[0].quote).toBe("The Tenant shall pay rent");
-    // Legacy top-level quote mirror is updated too.
     expect(ann.quote).toBe("The Tenant shall pay rent");
   });
 
   it("marks a fabricated quote unverified and preserves the model text", async () => {
     const ann = (await verifyDocumentCitationAnnotation(
-      docAnnotation([{ page: 1, quote: "The Tenant may sublet freely." }]),
+      docAnnotation("The Tenant may sublet freely."),
       fetcher,
     )) as Record<string, unknown>;
     expect(ann.verified).toBe(false);
-    const quotes = ann.quotes as { quote: string }[];
-    expect(quotes[0].quote).toBe("The Tenant may sublet freely.");
+    expect(ann.quote).toBe("The Tenant may sublet freely.");
   });
 
-  it("aggregates to unverified when any quote is unverified", async () => {
-    const ann = (await verifyDocumentCitationAnnotation(
-      docAnnotation([
-        { page: 1, quote: "The Tenant shall pay rent" },
-        { page: 1, quote: "Nonexistent clause here." },
-      ]),
-      fetcher,
-    )) as Record<string, unknown>;
-    expect(ann.verified).toBe(false);
-  });
-
-  it("updates verification and corrected text on normalized document quotes", async () => {
+  it.each([
+    ["the TENANT shall pay rent", "The Tenant shall pay rent", true],
+    ["Nonexistent clause here.", "Nonexistent clause here.", false],
+  ])("updates the panel document's quote too: %s", async (quote, shown, verified) => {
     const annotation = {
-      ...docAnnotation([
-        { page: 1, quote: "the TENANT shall pay rent" },
-        { page: 2, quote: "Nonexistent clause here." },
-      ]),
+      ...docAnnotation(quote),
       document: {
         document_id: "doc-1",
         title: "lease.docx",
         type: "docx",
         metadata: [],
-        quotes: [
-          { quote: "the TENANT shall pay rent", target: { page: 1 } },
-          { quote: "Nonexistent clause here.", target: { page: 2 } },
-        ],
+        quote: { quote, target: { page: 1 } },
       },
     };
-
-    const verified = (await verifyDocumentCitationAnnotation(
-      annotation,
-      fetcher,
-    )) as Record<string, unknown>;
-    const document = verified.document as {
-      quotes: { quote: string; verification: { verified: boolean } }[];
-    };
-
-    expect(document.quotes).toMatchObject([
-      {
-        quote: "The Tenant shall pay rent",
-        verification: { verified: true },
+    expect(await verifyDocumentCitationAnnotation(annotation, fetcher)).toMatchObject({
+      quote: shown,
+      verified,
+      document: {
+        title: "lease.docx",
+        quote: { quote: shown, target: { page: 1 }, verification: { verified } },
       },
-      {
-        quote: "Nonexistent clause here.",
-        verification: { verified: false },
-      },
-    ]);
+    });
   });
 
-  it("unreadable source → all quotes unverified", async () => {
+  it("unreadable source → quote unverified", async () => {
     const ann = (await verifyDocumentCitationAnnotation(
-      docAnnotation([{ page: 1, quote: "The Tenant shall pay rent" }]),
+      docAnnotation("The Tenant shall pay rent"),
       fetcherFor({ "doc-1": "Document could not be read." }),
     )) as Record<string, unknown>;
     expect(ann.verified).toBe(false);
@@ -294,9 +351,8 @@ describe("verifyDocumentCitationAnnotation", () => {
       ref: 2,
       cluster_id: 42,
       case_name: "Roe v. Doe",
-      quotes: [
-        { opinionId: null, type: null, author: null, quote: "held that…" },
-      ],
+      opinion_id: null,
+      quote: "held that…",
     };
     const out = await verifyDocumentCitationAnnotation(caseAnn, fetcher);
     expect(out).toBe(caseAnn);
@@ -322,25 +378,17 @@ describe("verifyCaseCitationAnnotation", () => {
       kind: "case",
       ref: 2,
       cluster_id: 42,
-      quotes: [
-        {
-          opinionId: 11,
-          type: "lead",
-          author: null,
-          quote: "the COURT holds that the statutory requirement applies",
-        },
-      ],
+      opinion_id: 11,
+      quote: "the COURT holds that the statutory requirement applies",
       document: {
         document_id: "case:42",
         title: "Example v Example",
         type: "case",
         metadata: [],
-        quotes: [
-          {
-            quote: "the COURT holds that the statutory requirement applies",
-            target: { subdocument_id: "case:42:opinion:11" },
-          },
-        ],
+        quote: {
+          quote: "the COURT holds that the statutory requirement applies",
+          target: { subdocument_id: "case:42:opinion:11" },
+        },
       },
     };
 
@@ -349,21 +397,11 @@ describe("verifyCaseCitationAnnotation", () => {
       caseSourceCache(opinions),
     )) as Record<string, unknown>;
     expect(verified.verified).toBe(true);
-    const quotes = verified.quotes as {
-      quote: string;
-      verification: { verified: boolean };
-    }[];
-    expect(quotes[0].quote).toBe(
-      "The Court holds that the statutory requirement applies",
-    );
-    expect(quotes[0].verification.verified).toBe(true);
-    const document = verified.document as {
-      quotes: { quote: string; verification: { verified: boolean } }[];
-    };
-    expect(document.quotes[0]).toMatchObject({
+    const shown = {
       quote: "The Court holds that the statutory requirement applies",
       verification: { verified: true },
-    });
+    };
+    expect(verified).toMatchObject({ ...shown, document: { quote: shown } });
   });
 
   it("does not match a quote against a different opinion", async () => {
@@ -373,12 +411,8 @@ describe("verifyCaseCitationAnnotation", () => {
         kind: "case",
         ref: 2,
         cluster_id: 42,
-        quotes: [
-          {
-            opinionId: 12,
-            quote: "The Court holds that the statutory requirement applies.",
-          },
-        ],
+        opinion_id: 12,
+        quote: "The Court holds that the statutory requirement applies.",
       },
       caseSourceCache(opinions),
     )) as Record<string, unknown>;
@@ -396,7 +430,7 @@ describe("verifyCitations (batch)", () => {
     };
     const out = await verifyCitations(
       [
-        docAnnotation([{ page: 1, quote: "The Tenant shall pay rent" }]),
+        docAnnotation("The Tenant shall pay rent"),
         caseAnn,
       ],
       fetcherFor({ "doc-1": SOURCE }),
@@ -414,7 +448,8 @@ describe("verifyCitations (batch)", () => {
           kind: "case",
           ref: 2,
           cluster_id: 7,
-          quotes: [{ opinionId: 3, quote: "Binding case text" }],
+          opinion_id: 3,
+          quote: "Binding case text",
         },
       ],
       fetcherFor({}),
@@ -422,15 +457,48 @@ describe("verifyCitations (batch)", () => {
     );
     expect(out[0]).toMatchObject({ verified: true });
   });
+
+  it("applies the line-end hyphen rule to CourtListener opinion text", async () => {
+    const opinion = "The duty of indem-\nnification covers pp. 3-\n7 of the record.";
+    const caseQuote = (ref: number, quote: string) => ({
+      type: "citation_data", kind: "case", ref, cluster_id: 7,
+      opinion_id: 3, quote,
+    });
+    const out = await verifyCitations(
+      [caseQuote(1, "the duty of indemnification"), caseQuote(2, "covers pp. 37 of the record")],
+      fetcherFor({}),
+      async () => [{ opinion_id: 3, text: opinion }],
+    );
+    expect(out[0]).toMatchObject({
+      verified: true,
+      quote: "The duty of indem-\nnification",
+    });
+    expect(out[1]).toMatchObject({ verified: false });
+  });
 });
 
 describe("shared quote normalization", () => {
-  it("normalizes each source at most twice across an entire citation batch", async () => {
+  it("builds no line-end hyphen index when the cheap tiers match", async () => {
+    const operations = await import("./tools/documentOps.js");
+    const normalize = vi.spyOn(operations, "normalizeWithMap");
+    const source = "The Supplier shall provide full indem-\nnification.";
+    try {
+      const out = await verifyCitations(
+        [docAnnotation("the SUPPLIER shall provide")],
+        async () => source,
+        async () => [],
+      );
+      expect(out[0]).toMatchObject({ verified: true });
+      expect(normalize.mock.calls.filter(([text]) => text === source)).toHaveLength(1);
+    } finally { normalize.mockRestore(); }
+  });
+
+  it("normalizes a source without line-end hyphens at most twice across a citation batch", async () => {
     const operations = await import("./tools/documentOps.js");
     const normalize = vi.spyOn(operations, "normalizeWithMap");
     const source = "A long source without the requested phrase. ".repeat(500);
     try {
-      const annotations = Array.from({ length: 200 }, (_, ref) => ({ ...docAnnotation([{ page: 1, quote: `missing phrase ${ref}` }]), ref }));
+      const annotations = Array.from({ length: 200 }, (_, ref) => ({ ...docAnnotation(`missing phrase ${ref}`), ref }));
       const result = await verifyCitations(annotations, async () => source, async () => []);
       expect(result).toHaveLength(200);
       expect(normalize.mock.calls.filter(([text]) => text === source)).toHaveLength(2);
@@ -444,7 +512,7 @@ describe("shared quote normalization", () => {
     ]);
     const annotations = Array.from({ length: 20 }, (_, ref) => ({
       type: "citation_data", kind: "case", ref, cluster_id: 42,
-      quotes: [{ quote: "Majority text. Dissent text." }],
+      quote: "Majority text. Dissent text.",
     }));
     const result = await verifyCitations(annotations, async () => "", getCaseOpinions);
     expect(result.every((value) => (value as { verified: boolean }).verified)).toBe(true);
@@ -452,7 +520,7 @@ describe("shared quote normalization", () => {
   });
 
   it("does not reuse stale normalized text between verification batches", async () => {
-    const annotation = docAnnotation([{ page: 1, quote: "new words" }]);
+    const annotation = docAnnotation("new words");
     const old = await verifyCitations([annotation], async () => "OLD WORDS", async () => []);
     const current = await verifyCitations([annotation], async () => "NEW WORDS", async () => []);
     expect(old[0]).toMatchObject({ verified: false });

@@ -59,13 +59,20 @@ export { deleteOrg } from "./orgs.deletion";
 
 export {
     deleteOrgProjects,
-    deleteOrgWorkflows,
+    deleteOrgSkills,
     deleteOrgDocuments,
     deleteOrgTabularReviews,
     deleteOrgChats,
     deleteOrgMemories,
     deleteOrgPlaybooks,
 } from "./orgs.dataCleanup";
+export {
+    getOrgPreferences,
+    updateOrgPreferences,
+    parseOrgPreferencesUpdate,
+    type OrgPreferences,
+    type OrgPreferencesUpdate,
+} from "./orgs.preferences";
 export {
     memberDataActionAllowed,
     setOrgMemberDataPolicy,

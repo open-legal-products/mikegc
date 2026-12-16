@@ -12,7 +12,7 @@ vi.mock("./views/SpreadsheetView", () => ({ SpreadsheetView: () => <div data-tes
 
 it.each(["docx", "pdf", "spreadsheet"] as const)("keeps the assistant title bar for %s", (type) => {
     render(<DocumentContent mode={{ kind: "document" }} document={{
-        document_id: "document-1", title: "Agreement", type, metadata: [], quotes: [],
+        document_id: "document-1", title: "Agreement", type, metadata: [],
     }} />);
     expect(screen.getByRole("heading", { name: "Agreement" })).toBeVisible();
     const download = screen.getByRole("button", { name: "Download" });
@@ -32,12 +32,10 @@ describe("DocumentTitleRow", () => {
                     title: "agreement.docx",
                     type: "docx",
                     metadata: [],
-                    quotes: [],
                     version_id: "version-1",
                     version_number: 1,
                 }}
                 isReloading={false}
-                compactActions={false}
             />,
         );
 
@@ -51,7 +49,7 @@ describe("DocumentTitleRow", () => {
         ).toBeInTheDocument();
     });
 
-    it("keeps compact source actions when the side panel is minimized", () => {
+    it("renders source actions as icon-only buttons with fixed names", () => {
         render(
             <DocumentTitleRow
                 document={{
@@ -59,29 +57,25 @@ describe("DocumentTitleRow", () => {
                     title: "Example v Example",
                     type: "case",
                     metadata: [],
-                    quotes: [],
                     actions: [
                         {
                             type: "download",
                             url: "https://example.com/opinion.pdf",
-                            label: "Download",
                         },
                         {
                             type: "link",
                             url: "https://example.com/source",
-                            label: "Source",
                         },
                     ],
                 }}
                 isReloading={false}
-                compactActions
             />,
         );
 
         expect(screen.getByRole("link", { name: "Download" })).toHaveClass(
             "w-6",
         );
-        expect(screen.getByRole("link", { name: "Source" })).toHaveClass(
+        expect(screen.getByRole("link", { name: "Open link" })).toHaveClass(
             "w-6",
         );
     });
@@ -91,7 +85,6 @@ describe("case document", () => {
     it("uses the same title row for normalized metadata and actions", () => {
         const { container } = render(
             <DocumentContent
-                compactActions={false}
                 mode={{ kind: "document" }}
                 document={{
                     document_id: "case:123",
@@ -108,15 +101,12 @@ describe("case document", () => {
                         {
                             type: "download",
                             url: "https://example.com/opinion.pdf",
-                            label: "Download",
                         },
                         {
                             type: "link",
                             url: "https://example.com/source",
-                            label: "Link",
                         },
                     ],
-                    quotes: [],
                     subdocuments: [
                         {
                             document_id: "case:123:opinion:456",
@@ -144,7 +134,7 @@ describe("case document", () => {
             "href",
             "https://example.com/opinion.pdf",
         );
-        expect(screen.getByRole("link", { name: "Link" })).toHaveAttribute(
+        expect(screen.getByRole("link", { name: "Open link" })).toHaveAttribute(
             "href",
             "https://example.com/source",
         );

@@ -43,6 +43,7 @@ import {
     markErrorHandled,
     reportApiFailure,
     reportError,
+    reportGatewayLimit,
     reportingDestination,
     reportNetworkFailure,
     resetApiUnreachableWindow,
@@ -53,7 +54,7 @@ import {
 } from "./errorReporting";
 import { MIKE_SENTRY_DSN } from "@mike/client";
 import { diagnosticEvent } from "@mike/client";
-import { MikeApiError, downloadDocumentsZip, updateWorkflow } from "./mikeApi";
+import { MikeApiError, downloadDocumentsZip, updateSkill } from "./mikeApi";
 import { notifyError } from "./userFacingError";
 
 afterEach(() => {
@@ -87,6 +88,49 @@ describe("reportError", () => {
             exception: { values: [{ mechanism: { type: "auto.core.capture_console" } }] },
         };
         expect(scrubEvent(consoleCopy, { originalException: error })).toBeNull();
+    });
+
+    it("reports a gateway limit as a warning tagged with its kind and route", () => {
+        state.enabled = false;
+        expect(reportGatewayLimit("stream-incomplete")).toBeNull();
+        expect(Sentry.captureException).not.toHaveBeenCalled();
+
+        state.enabled = true;
+        expect(
+            reportGatewayLimit("payload-too-large", {
+                path: "/projects/3f2b6c1e-9a4d-4c1b-8f7e-2d5a6b7c8d9e/chat",
+                method: "POST",
+                status: 413,
+                requestId: "req-413",
+            }),
+        ).toBe("exc-1");
+        const reported = vi.mocked(Sentry.captureException).mock.calls[0][0] as Error;
+        expect(reported.name).toBe("GatewayPayloadTooLargeError");
+        const scope = state.scopes[0];
+        expect(scope.setLevel).toHaveBeenCalledWith("warning");
+        expect(scope.setTag).toHaveBeenCalledWith("component", "gateway-limit");
+        expect(scope.setTag).toHaveBeenCalledWith("stage", "payload-too-large");
+        expect(scope.setTag).toHaveBeenCalledWith("http_status", 413);
+        // The route is normalised: no identifier reaches a tag.
+        const route = scope.setTag.mock.calls.find(([key]) => key === "http_route")?.[1];
+        expect(String(route)).not.toContain("3f2b6c1e");
+
+        // What survives the privacy boundary is what Sentry receives: the
+        // error type and the labels must still say which limit was hit.
+        const sent = diagnosticEvent({
+            level: "warning",
+            exception: { values: [{ type: reported.name, value: reported.message }] },
+            tags: Object.fromEntries(scope.setTag.mock.calls.filter(([, value]) => value != null)),
+        }) as { tags: Record<string, unknown>; exception: { values: Array<{ type: string }> }; fingerprint: string[] };
+        expect(sent.exception.values[0].type).toBe("GatewayPayloadTooLargeError");
+        expect(sent.tags).toMatchObject({ component: "gateway-limit", stage: "payload-too-large" });
+        expect(sent.fingerprint).toEqual(expect.arrayContaining(["gateway-limit", "payload-too-large"]));
+        expect(JSON.stringify(sent)).not.toContain("3f2b6c1e");
+
+        reportGatewayLimit("stream-incomplete");
+        const second = vi.mocked(Sentry.captureException).mock.calls[1][0] as Error;
+        expect(second.name).toBe("AssistantStreamIncompleteError");
+        expect(state.scopes[1].setTag).toHaveBeenCalledWith("stage", "stream-incomplete");
     });
 
     it("captures with tags, extra, level, and fingerprint when enabled", () => {
@@ -170,17 +214,17 @@ describe("API operation identity before capture", () => {
         vi.useFakeTimers();
         state.enabled = true;
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "internal_error" }), {
-            status: 500, headers: { "x-request-id": "req-workflow" },
+            status: 500, headers: { "x-request-id": "req-skill" },
         })));
-        const error = await updateWorkflow("workflow-id", { skill_md: "# Workflow" }).catch((error: unknown) => error);
+        const error = await updateSkill("skill-id", { skill_md: "# Skill" }).catch((error: unknown) => error);
         expect(error).toBeInstanceOf(MikeApiError);
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-        expect(state.scopes[0].setTag).toHaveBeenCalledWith("operation", "workflows.run");
+        expect(state.scopes[0].setTag).toHaveBeenCalledWith("operation", "skills.run");
         await vi.advanceTimersByTimeAsync(1000);
-        notifyError(error, { operation: "workflows.run" });
+        notifyError(error, { operation: "skills.run" });
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
         expect(Sentry.captureMessage).not.toHaveBeenCalled();
-        expect(state.scopes[0].setTag).toHaveBeenCalledWith("request_id", "req-workflow");
+        expect(state.scopes[0].setTag).toHaveBeenCalledWith("request_id", "req-skill");
     });
 
     it("does not require a screen to report and deduplicates the same API error", () => {
@@ -375,6 +419,28 @@ describe("development builds", () => {
 });
 
 describe("release tagging", () => {
+    it("falls back on the server to the identity next.config.ts stamped into the build", () => {
+        const server = (env: Record<string, string>) =>
+            serverSentryOptions("server", {
+                NODE_ENV: "test",
+                SENTRY_DSN: "https://k@o.ingest.sentry.io/1",
+                ...env,
+            } as NodeJS.ProcessEnv).release;
+        vi.stubEnv("NEXT_PUBLIC_MIKE_VERSION", "2.1.0");
+        vi.stubEnv("NEXT_PUBLIC_GIT_SHA", "abcdef1234567890");
+        try {
+            expect(server({})).toBe("mike@2.1.0+abcdef123456");
+            expect(server({ MIKE_VERSION: "", GIT_SHA: "" })).toBe("mike@2.1.0+abcdef123456");
+            expect(server({ MIKE_VERSION: "2.2.0", GIT_SHA: "0123456789abcdef" })).toBe(
+                "mike@2.2.0+0123456789ab",
+            );
+            expect(server({ MIKE_VERSION: "latest", GIT_SHA: "main" })).toBe("mike@2.1.0+abcdef123456");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+        expect(server({})).toBe("mike@0.0.0");
+    });
+
     it("builds mike@<version>+<sha12> for both the browser and the server options", () => {
         expect(
             browserSentryOptions({

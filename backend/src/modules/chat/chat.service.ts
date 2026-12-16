@@ -3,6 +3,7 @@ export {
   getAccessibleChat,
 } from "./chat.access";
 export { getChatMessages } from "./chat.messages";
+export { preloadDesktopJournal, recoverDesktopChatTurns } from "./chat.desktopJournal";
 export {
   listChats,
   createChat,
@@ -27,12 +28,12 @@ export {
   AssistantStreamError,
   assistantStreamErrorPayload,
   ASSISTANT_ERROR_MESSAGE,
-  buildCancelledAssistantMessage,
+  buildStoppedAssistantEvent,
   buildStoppedAssistantMessage,
-  extractCitations,
   isAbortError,
   runLLMStream,
   stripTransientAssistantEvents,
+  throwIfTurnStopped,
   PROJECT_EXTRA_TOOLS,
   parseChatMessages,
   parseOptionalAskInputsResponse,
@@ -48,7 +49,7 @@ export {
   type MessageTimeContext,
   buildUserPersonalisationPrompt,
   buildOrganizationPrompt,
-  buildWorkflowStore,
+  buildSkillStore,
   attachPriorReasoning,
   createAssistantHistoryLoader,
   enrichWithPriorEvents,

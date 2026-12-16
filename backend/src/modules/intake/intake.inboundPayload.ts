@@ -41,10 +41,10 @@ const candidate = z.object({
 });
 export type AttachmentCandidate = z.infer<typeof candidate>;
 
-/** A rule's preprocessing: the workflow or playbook to follow, and its condition. */
+/** A rule's preprocessing: the skill or playbook to follow, and its condition. */
 const preprocessPlan = z.object({
   with: z
-    .object({ kind: z.enum(["workflow", "playbook"]), id: z.string() })
+    .object({ kind: z.enum(["skill", "playbook"]), id: z.string() })
     .nullable(),
   /** The rule's condition, which the readiness check reads. */
   condition: z.string().nullable().default(null),

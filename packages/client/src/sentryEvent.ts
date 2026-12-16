@@ -1,4 +1,4 @@
-import { retainExceptionTypes, diagnosticErrorTags } from "./sentryPrivacy";
+import { restoreDomExceptionType, retainExceptionTypes, diagnosticErrorTags } from "./sentryPrivacy";
 
 /**
  * Sentry event hygiene shared by the web app (browser + Next server) and the
@@ -256,14 +256,18 @@ export function redactShaped(value: unknown, depth = 0): unknown {
   * (it ships in every browser bundle). Community installs report here by
   * default so the project learns what forks run into; the opt-out and the
   * override are one variable each (see resolveDsn).
+  *
+  * MikeGC: these are the mikegc-backend, mikegc-frontend and
+  * mikegc-word-addin projects, not upstream Mike's. Keep them when merging
+  * upstream.
   */
 export const MIKE_SENTRY_DSN = {
     backend:
-        "https://d0d66029ed783707289c965cd3d5c868@o4512288166510592.ingest.us.sentry.io/4512288204718080",
+        "https://cd123952c9b47e9bce2ad831097fa6d6@o4512288166510592.ingest.us.sentry.io/4512420131110912",
     frontend:
-        "https://fa97921af9f387723a4bc3d42dd7bb44@o4512288166510592.ingest.us.sentry.io/4512288207798272",
+        "https://04a67eb767e7d826be4cf3e6b3e84b46@o4512288166510592.ingest.us.sentry.io/4512420131241984",
     wordAddin:
-        "https://2b90028876534676ea38580cfc61cdde@o4512288166510592.ingest.us.sentry.io/4512288210812928",
+        "https://f19d6ed80b9f752010ccd1b2324294f1@o4512288166510592.ingest.us.sentry.io/4512420131307521",
 } as const;
 
 export type DsnResolution = {
@@ -643,6 +647,8 @@ export function createEventScrubber(options?: {
             }
         }
 
+        restoreDomExceptionType(event, reportSource);
+
         event.tags = {
             ...event.tags,
             ...diagnosticErrorTags(reportSource),
@@ -752,10 +758,12 @@ export function parseSampleRate(
     return Math.min(Math.max(parsed, 0), 1);
 }
 
-/** Marks a build that did not come from the release workflow. */
+/** Marks a build whose version is unknown. */
 export const UNVERSIONED = "0.0.0";
 // Semver core plus optional prerelease; the commit is the build metadata.
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// An abbreviated or full commit hash; anything else is not a commit.
+const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/i;
 
 /** `MIKE_VERSION` as a semver string, or 0.0.0 when unset or malformed. */
 export function normalizeVersion(raw: string | undefined): string {
@@ -763,14 +771,39 @@ export function normalizeVersion(raw: string | undefined): string {
     return VERSION_PATTERN.test(trimmed) ? trimmed : UNVERSIONED;
 }
 
+/** `GIT_SHA` as a lowercase commit hash, or "" when unset or malformed. */
+export function normalizeCommit(raw: string | undefined): string {
+    const trimmed = (raw ?? "").trim();
+    return COMMIT_PATTERN.test(trimmed) ? trimmed.toLowerCase() : "";
+}
+
+/** The first candidate that is a real version, or "". */
+export function firstVersion(...candidates: (string | undefined)[]): string {
+    for (const candidate of candidates) {
+        const version = normalizeVersion(candidate);
+        if (version !== UNVERSIONED) return version;
+    }
+    return "";
+}
+
+/** The first candidate that is a commit hash, or "". */
+export function firstCommit(...candidates: (string | undefined)[]): string {
+    for (const candidate of candidates) {
+        const commit = normalizeCommit(candidate);
+        if (commit) return commit;
+    }
+    return "";
+}
+
 /**
  * The release every event is tagged with, and the one the build plugins
  * upload source maps under (releaseName.cjs is the CommonJS twin for the
- * build configs). An explicit SENTRY_RELEASE wins; otherwise
- * `mike@<version>+<sha12>` from the MIKE_VERSION and GIT_SHA build
- * arguments. Sentry reads `package@version+build` as semver, so releases
- * order by version while the build metadata keeps the exact commit. A build
- * without a version is `mike@0.0.0...`: valid, and visibly not a release.
+ * build configs, and resolves the version and commit a build is stamped
+ * with). An explicit SENTRY_RELEASE wins; otherwise
+ * `mike@<version>+<sha12>`. Sentry reads `package@version+build` as semver,
+ * so releases order by version while the build metadata keeps the exact
+ * commit. A commit that is not a hex hash is dropped, and a build whose
+ * version is unknown is `mike@0.0.0...`: valid, and visibly not a release.
  */
 export function releaseName(
     explicit: string | undefined,
@@ -779,7 +812,7 @@ export function releaseName(
 ): string {
     const named = explicit?.trim();
     if (named) return named;
-    const sha = gitSha?.trim().slice(0, 12);
+    const sha = normalizeCommit(gitSha).slice(0, 12);
     const base = `mike@${normalizeVersion(version)}`;
     return sha ? `${base}+${sha}` : base;
 }

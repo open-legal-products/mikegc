@@ -9,6 +9,7 @@ const SYNTHETIC_SPECS = [
     /assistant-streaming\.spec\.ts/,
     /tabular-chat-lifecycle\.spec\.ts/,
     /settings-search-latency\.spec\.ts/,
+    /legal-data-hunter\.spec\.ts/,
 ];
 
 export default defineConfig({
@@ -16,7 +17,7 @@ export default defineConfig({
     /* Every parallel worker signs in as its OWN user (worker 0 is the
        historical e2e@mike.local; see workerAccount() in e2e/users.ts and the
        worker fixture in e2e/fixtures.ts), so workers never share project,
-       chat or workflow lists or a session. Files still run one test at a time
+       chat or skill lists or a session. Files still run one test at a time
        within a worker: several specs build on state created earlier in the
        same file. Locally the default stays at one worker because `next dev`
        compiles routes on demand; CI passes --workers against a production

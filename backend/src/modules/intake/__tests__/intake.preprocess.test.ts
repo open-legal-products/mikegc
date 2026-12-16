@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   getPlaybook: vi.fn(),
   reviewWithPlaybook: vi.fn(),
   playbookFindingEdits: vi.fn(),
-  getWorkflowDetail: vi.fn(),
+  getSkillDetail: vi.fn(),
   enqueueDbJob: vi.fn(),
   PlaybookRequestError: class extends Error {},
 }));
@@ -35,8 +35,8 @@ vi.mock("../../playbooks/playbooks.service", () => ({
   playbookFindingEdits: mocks.playbookFindingEdits,
   PlaybookRequestError: mocks.PlaybookRequestError,
 }));
-vi.mock("../../workflows/workflows.service", () => ({
-  getWorkflowDetail: mocks.getWorkflowDetail,
+vi.mock("../../skills/skills.service", () => ({
+  getSkillDetail: mocks.getSkillDetail,
 }));
 vi.mock("../../../lib/dbq/enqueue", () => ({ enqueueDbJob: mocks.enqueueDbJob }));
 import type { DbJob } from "../../../lib/dbq/types";
@@ -59,7 +59,7 @@ const pdf = "00000000-0000-4000-8000-0000000000d2";
 let memory: MemoryDb;
 
 const job = (
-  ref: { kind: "workflow" | "playbook"; id: string } | null,
+  ref: { kind: "skill" | "playbook"; id: string } | null,
   attempts = 1,
 ): DbJob => ({
   id: "job-1",
@@ -131,7 +131,7 @@ beforeEach(() => {
       errors: [],
     }),
   );
-  mocks.getWorkflowDetail.mockResolvedValue({
+  mocks.getSkillDetail.mockResolvedValue({
     ok: true,
     body: {
       metadata: { title: "NDA first pass", type: "assistant" },
@@ -142,7 +142,7 @@ beforeEach(() => {
 });
 
 describe("AI preprocessing", () => {
-  it("answers the request and marks up its Word documents, following a workflow", async () => {
+  it("answers the request and marks up its Word documents, following a skill", async () => {
     mocks.completeText.mockResolvedValue(
       JSON.stringify({
         answer: "The NDA runs five years; the usual is two.",
@@ -154,17 +154,19 @@ describe("AI preprocessing", () => {
         ],
       }),
     );
-    await handleIntakePreprocess(memory.db, job({ kind: "workflow", id: "wf-1" }));
+    await handleIntakePreprocess(memory.db, job({ kind: "skill", id: "wf-1" }));
 
     // As the admin who set up intake, on a mid-tier model with their keys.
-    expect(mocks.getWorkflowDetail).toHaveBeenCalledWith(memory.db, {
-      workflowId: "wf-1",
+    expect(mocks.getSkillDetail).toHaveBeenCalledWith(memory.db, {
+      skillId: "wf-1",
       userId: owner,
       userEmail: undefined,
     });
     expect(mocks.getEffectiveApiKeys).toHaveBeenCalledWith(owner, org, memory.db);
     const call = mocks.completeText.mock.calls[0]![0];
     expect(call.model).toBe("claude-sonnet-5-5");
+    // The tokens count as the usage of the person preprocessing runs as.
+    expect(call.usage).toEqual({ userId: owner, orgId: org, surface: "intake_preprocess" });
     expect(call.user).toContain("Check the term and confidentiality period.");
     expect(call.user).toContain("--- Document 1: nda.docx (editable) ---");
     expect(call.user).toContain("--- Document 2: terms.pdf ---");
@@ -184,7 +186,7 @@ describe("AI preprocessing", () => {
       purpose: "preprocessing",
     });
     expect(note()!.body).toBe(
-      "AI preprocessing, following the workflow “NDA first pass”\n\n" +
+      "AI preprocessing, following the skill “NDA first pass”\n\n" +
         "The NDA runs five years; the usual is two.\n\n" +
         "Marked up with tracked changes:\n- nda.docx: 1 change",
     );
@@ -201,9 +203,9 @@ describe("AI preprocessing", () => {
       ok: false,
       error: "This document changed. Read the latest version and try again.",
     });
-    await handleIntakePreprocess(memory.db, job({ kind: "workflow", id: "wf-1" }));
+    await handleIntakePreprocess(memory.db, job({ kind: "skill", id: "wf-1" }));
     expect(note()!.body).toBe(
-      "AI preprocessing, following the workflow “NDA first pass”\n\n" +
+      "AI preprocessing, following the skill “NDA first pass”\n\n" +
         "Shorten the term.\n\n" +
         "Couldn't mark up:\n- nda.docx: This document changed. Read the latest version and try again.",
     );
@@ -301,7 +303,7 @@ describe("AI preprocessing", () => {
   });
 
   it("says so on the request when it fails for good", async () => {
-    await markIntakePreprocessFailed(memory.db, job({ kind: "workflow", id: "wf-1" }));
+    await markIntakePreprocessFailed(memory.db, job({ kind: "skill", id: "wf-1" }));
     expect(note()!.body).toBe(
       "AI preprocessing couldn't finish for this request. A reviewer can carry on without it.",
     );
@@ -359,33 +361,34 @@ describe("checking what preprocessing needs first", () => {
   };
   const run = (payload: Record<string, unknown> = {}, attempts = 1) =>
     handleIntakePreprocess(memory.db, {
-      ...job({ kind: "workflow", id: "wf-1" }, attempts),
+      ...job({ kind: "skill", id: "wf-1" }, attempts),
       payload: {
         orgId: org,
         requestId,
         noteId,
-        with: { kind: "workflow", id: "wf-1" },
+        with: { kind: "skill", id: "wf-1" },
         condition: "The request is about an NDA",
         round: 0,
         acknowledge: true,
         ...payload,
       },
     });
-  it("asks the requester for what the workflow needs, in the acknowledgement, and waits", async () => {
+  it("asks the requester for what the skill needs, in the acknowledgement, and waits", async () => {
     threaded();
     readiness({ ready: false, questions: ["Which entity is signing for us?", "<@U1> reply here"] });
     await expect(run()).resolves.toMatchObject({ asked: true, round: 1 });
-    // The check read the rule, the workflow and the documents.
+    // The check read the rule, the skill and the documents.
     const check = mocks.completeText.mock.calls[0]![0];
+    expect(check.usage).toEqual({ userId: owner, orgId: org, surface: "intake_preprocess" });
     expect(check.user).toContain("RULE CONDITION: The request is about an NDA");
-    expect(check.user).toContain("WORKFLOW: NDA first pass\nCheck the term and confidentiality period.");
+    expect(check.user).toContain("SKILL: NDA first pass\nCheck the term and confidentiality period.");
     expect(check.user).toContain("--- Document 1: nda.docx ---\nThe term is five years.");
     expect(mocks.completeText).toHaveBeenCalledTimes(1);
     expect(memory.rows("intake_requests")[0]).toMatchObject({
       state: "needs_information",
       clarify_stage: "readiness",
       clarify_rounds: 1,
-      clarify_preprocess: { with: { kind: "workflow", id: "wf-1" }, condition: "The request is about an NDA" },
+      clarify_preprocess: { with: { kind: "skill", id: "wf-1" }, condition: "The request is about an NDA" },
     });
     expect(memory.rows("intake_messages")).toEqual([
       expect.objectContaining({
@@ -404,7 +407,7 @@ describe("checking what preprocessing needs first", () => {
     readiness({ ready: true, questions: [] });
     await run({ round: 1, acknowledge: false });
     expect(memory.rows("intake_requests")[0]).toMatchObject({ state: "in_review", clarify_stage: null });
-    expect(note()!.body).toMatch(/^AI preprocessing, following the workflow “NDA first pass”/);
+    expect(note()!.body).toMatch(/^AI preprocessing, following the skill “NDA first pass”/);
   });
   it("says what is still missing when the rounds have run out", async () => {
     threaded({ state: "needs_information", clarify_stage: "readiness", clarify_rounds: 2 });
@@ -521,7 +524,7 @@ it("closing while the model runs prevents automated document edits",async()=>{
   memory.rows("intake_requests")[0]!.state="resolved";
   return JSON.stringify({answer:"Change the term",edits:[{document:1,find:"five years",replace:"two years"}]});
  });
- await handleIntakePreprocess(memory.db,job({kind:"workflow",id:"wf-1"}));
+ await handleIntakePreprocess(memory.db,job({kind:"skill",id:"wf-1"}));
  expect(mocks.applyIntakeTrackedEdits).not.toHaveBeenCalled();
 });
 

@@ -43,7 +43,7 @@ Website: [mikeoss.com](https://mikeoss.com)
 
 - Chat with legal documents and open matters
 - Review documents and apply suggested edits
-- Run reusable assistant and tabular-review workflows
+- Run reusable assistant and tabular-review skills
 - Organize projects, folders, and a document library
 - Verify citations and research US case law with CourtListener
 - Work from Microsoft Word with the task-pane add-in
@@ -61,12 +61,17 @@ and local email capture without requiring managed infrastructure.
    cp backend/.env.example backend/.env
    ```
 
-2. In `backend/.env`, set `DOWNLOAD_SIGNING_SECRET` and
-   `USER_API_KEYS_ENCRYPTION_SECRET` to separate values generated with:
+2. Generate the two secrets the backend refuses to start without
+   (`DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET` in
+   `backend/.env`):
 
    ```bash
-   openssl rand -hex 32
+   npm run setup:secrets
    ```
+
+   It fills in only values that are missing, empty or still the template
+   placeholder, and never changes a secret that is already set. To do it by
+   hand, set each to its own `openssl rand -hex 32`.
 
 3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
    plan to use Ollama exclusively.
@@ -95,13 +100,23 @@ The bundled credentials and infrastructure are intended for local development
 only. See [Local development](docs/local-development.md) for service endpoints,
 authentication behavior, Ollama setup, and first-run guidance.
 
+### Deploy on Vercel
+
+To run Mike without Docker or servers of your own, deploy it to Vercel with a
+Marketplace Supabase project for the database, sign-in and files. See
+[Deploy on Vercel](docs/vercel.md) for the one-click button and its limits.
+Open your new deployment as soon as it is ready: its first visitor creates
+the first account.
+
 ### Telemetry
 
 Mike sends scrubbed error reports (no document content, user identities, or
 request data) to the project's Sentry by default. Development builds (`next dev`,
 the backend run from source, the add-in's dev server) send nothing unless you
 set a DSN yourself. Set `SENTRY_DISABLED=true` to
-opt out, or set `SENTRY_DSN` and `FRONTEND_SENTRY_DSN` to use your own. Both
+opt out, or set `SENTRY_DSN` and `FRONTEND_SENTRY_DSN` to use your own. The
+backend's structured logs and counters are sent only if you set
+`SENTRY_LOGS=on`. Both
 take effect at runtime for the published images as well, because browser
 reports travel through the Next server. See the
 [observability guide](docs/observability.md) for the exact policy, per-runtime
@@ -137,16 +152,16 @@ variables, and the [Sentry data audit](docs/sentry-data-audit.md).
 - [Open-source credits](CREDITS.md)
 - [Security policy](SECURITY.md)
 
-## System workflows
+## System skills
 
-MikeGC's system assistant and tabular-review workflows are maintained in the
-[`open-legal-products/mikegc-workflows`](https://github.com/open-legal-products/mikegc-workflows)
+MikeGC's system assistant and tabular-review skills are maintained in the
+[`open-legal-products/mikegc-skills`](https://github.com/open-legal-products/mikegc-skills)
 repository, licensed under Apache 2.0. See
-[Contributing](CONTRIBUTING.md#system-workflows) for how they are packaged and
+[Contributing](CONTRIBUTING.md#system-skills) for how they are packaged and
 synchronized with this application.
 
 ## License
 
-Mike is available under the [GNU Affero General Public License v3.0](LICENSE).
+Mike is available under the [MIT License](LICENSE).
 Bundled [public contract templates](docs/preset-templates.md#maintaining-the-catalog)
 retain their publishers' separate licenses and notices.

@@ -2,10 +2,7 @@
 
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import {
-  MfaVerificationPopup,
-  needsMfaVerification,
-} from "@/app/components/popups/MfaVerificationPopup";
+import { MfaVerificationPopup } from "@/app/components/popups/MfaVerificationPopup";
 import { SettingsTextInput } from "@/app/components/settings/SettingsTextInput";
 import { SAVED_KEY_MASK } from "@/app/components/settings/savedKeyMask";
 import { FieldLabel, FormTextInput } from "@/app/components/ui/form-field";
@@ -53,8 +50,11 @@ export function ApiKeyField({
   onSave,
   onRemove,
   render,
+  owner = "your",
 }: {
   label: string;
+  /** Whose key it is, as the failure notices say it: "your" by default. */
+  owner?: "your" | "the organization's";
   variant?: "settings" | "modal";
   description?: string;
   hasSavedKey: boolean;
@@ -126,10 +126,10 @@ export function ApiKeyField({
       return;
     }
     notifyInfo(
+      "Nothing was sent",
       valueRef.current.trim().length > 0
         ? `Your ${label} has changed since that attempt. Press Save to store the key now in the field.`
         : `The ${label} field is empty, so there is nothing to retry. Enter the key again and press Save.`,
-      "Nothing was sent",
     );
   };
 
@@ -153,10 +153,6 @@ export function ApiKeyField({
     const attemptedSetting = settingValueRef.current;
     setIsSaving(true);
     try {
-      if (await needsMfaVerification()) {
-        setPendingMfaAction("save");
-        return;
-      }
       const ok = setting
         ? await onSave(value, normalizedSetting)
         : await onSave(value);
@@ -168,11 +164,11 @@ export function ApiKeyField({
         // The caller reports failure as `false`, with no error to classify.
         notifyError(
           new UserVisibleError(
-            `Mike couldn't save your ${label}. The key was not changed.`,
+            `Mike couldn't save ${owner} ${label}. The key was not changed.`,
             { retryable: true },
           ),
           {
-            action: `save your ${label}`,
+            action: `save ${owner} ${label}`,
             onRetry: () => retrySave(attempted, attemptedSetting),
           },
         );
@@ -185,7 +181,7 @@ export function ApiKeyField({
         // shown as written, with no Retry (the same value would be refused
         // again); a transient failure offers one.
         notifyError(error, {
-          action: `save your ${label}`,
+          action: `save ${owner} ${label}`,
           onRetry: () => retrySave(attempted, attemptedSetting),
         });
       }
@@ -197,21 +193,17 @@ export function ApiKeyField({
   const handleRemove = async () => {
     setIsSaving(true);
     try {
-      if (await needsMfaVerification()) {
-        setPendingMfaAction("remove");
-        return;
-      }
       const ok = await onRemove();
       if (ok) {
-        notifySuccess(`${label} removed.`);
+        notifySuccess(`${label} removed`);
       } else {
         notifyError(
           new UserVisibleError(
-            `Mike couldn't remove your ${label}. The key is still saved.`,
+            `Mike couldn't remove ${owner} ${label}. The key is still saved.`,
             { retryable: true },
           ),
           {
-            action: `remove your ${label}`,
+            action: `remove ${owner} ${label}`,
             onRetry: () => void handleRemove(),
           },
         );
@@ -221,7 +213,7 @@ export function ApiKeyField({
         setPendingMfaAction("remove");
       } else {
         notifyError(error, {
-          action: `remove your ${label}`,
+          action: `remove ${owner} ${label}`,
           onRetry: () => void handleRemove(),
         });
       }

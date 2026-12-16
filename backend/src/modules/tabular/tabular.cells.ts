@@ -129,6 +129,7 @@ export async function clearTabularReviewCells(
                     reviewId,
                     rowIds,
                     columnIndexes,
+                    review.active_generation_id,
                 );
             } catch (err) {
                 log.error("[tabular/clear-cells] queue cancellation failed", err);
@@ -388,6 +389,11 @@ export async function regenerateTabularCell(
             row.label,
             markdown,
             column.prompt,
+            {
+                userId,
+                orgId: (review.org_id as string | null) ?? null,
+                surface: "tabular_extract",
+            },
             column.format,
             column.tags,
             api_keys,

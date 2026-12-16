@@ -16,6 +16,16 @@ import type { SourceSubdocument } from "@mike/contracts";
 export type { SourceDocument } from "@mike/contracts";
 import type { SourceDocument } from "@mike/contracts";
 
+/**
+ * A provider-backed source read during one request, for example a document a
+ * connector tool returned. `document` is the panel document without its body;
+ * `text` is the complete canonical text, which cited quotes are verified
+ * against (verbatim for a provider that verifies exactly) and which the panel
+ * reads again from the provider when the source is opened later, so no copy
+ * is stored with the chat.
+ */
+export type ExternalSource = { text: string; document: SourceDocument };
+
 type UnknownRecord = Record<string, unknown>;
 
 function record(value: unknown): UnknownRecord | null {
@@ -32,22 +42,6 @@ function numberValue(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.floor(value)
     : null;
-}
-
-function quoteVerificationValue(value: unknown) {
-  const verification = record(value);
-  if (!verification || typeof verification.verified !== "boolean") {
-    return undefined;
-  }
-  const sourceExcerpt = stringValue(verification.source_excerpt);
-  const startChar = numberValue(verification.start_char);
-  const endChar = numberValue(verification.end_char);
-  return {
-    verified: verification.verified,
-    ...(sourceExcerpt ? { source_excerpt: sourceExcerpt } : {}),
-    ...(startChar !== null ? { start_char: startChar } : {}),
-    ...(endChar !== null ? { end_char: endChar } : {}),
-  };
 }
 
 export function caseDocumentId(clusterId: number): string {
@@ -116,7 +110,9 @@ export function normalizeCaseDocument(args: {
   dateFiled?: string | null;
   url?: string | null;
   pdfUrl?: string | null;
-  quotes?: unknown[];
+  /** The cited passage, and the opinion it is from when known. */
+  quote?: string;
+  opinionId?: number | null;
   opinions?: unknown[];
 }): SourceDocument {
   const citation =
@@ -136,16 +132,11 @@ export function normalizeCaseDocument(args: {
   const actions: SourceDocumentAction[] = [];
   const pdfUrl = stringValue(args.pdfUrl);
   if (pdfUrl) {
-    actions.push({ type: "download", url: pdfUrl, label: "Download" });
+    actions.push({ type: "download", url: pdfUrl });
   }
   const sourceUrl = stringValue(args.url);
   if (sourceUrl) {
-    actions.push({
-      type: "link",
-      url: sourceUrl,
-      label: "Link",
-      title: "Link",
-    });
+    actions.push({ type: "link", url: sourceUrl });
   }
 
   const orderedOpinions = (args.opinions ?? [])
@@ -176,31 +167,15 @@ export function normalizeCaseDocument(args: {
     },
   );
 
-  const quotes: SourceDocumentQuote[] = (args.quotes ?? [])
-    .map((value, index): SourceDocumentQuote | null => {
-      const quote = record(value);
-      const text = stringValue(quote?.quote);
-      if (!quote || !text) return null;
-      const opinionId =
-        numberValue(quote.opinionId) ?? numberValue(quote.opinion_id);
-      const verification = quoteVerificationValue(quote.verification);
-      return {
-        quote: text,
-        ...(verification ? { verification } : {}),
-        target: {
-          ...(opinionId !== null
-            ? {
-                subdocument_id: caseSubdocumentId(
-                  args.clusterId,
-                  opinionId,
-                  index,
-                ),
-              }
-            : {}),
-        },
-      };
-    })
-    .filter((quote): quote is SourceDocumentQuote => !!quote);
+  const quote: SourceDocumentQuote | undefined = args.quote
+    ? {
+        quote: args.quote,
+        target:
+          typeof args.opinionId === "number"
+            ? { subdocument_id: caseSubdocumentId(args.clusterId, args.opinionId) }
+            : {},
+      }
+    : undefined;
 
   return {
     document_id: documentId,
@@ -208,7 +183,7 @@ export function normalizeCaseDocument(args: {
     type: "case",
     metadata,
     ...(actions.length ? { actions } : {}),
-    quotes,
+    ...(quote ? { quote } : {}),
     ...(subdocuments.length ? { subdocuments } : {}),
   };
 }

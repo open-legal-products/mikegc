@@ -18,7 +18,7 @@ export interface Project {
 
 export interface Document {
   id: string;
-  workflow_id?: string | null;
+  skill_id?: string | null;
   folder_id?: string | null;
   library_folder_id?: string | null;
   filename: string;
@@ -32,6 +32,8 @@ export interface Chat {
   project_id: string | null;
   user_id: string;
   title: string | null;
+  /** The organization whose workspace a cloud chat is in; null is Personal. */
+  org_id?: string | null;
   model?: string | null;
   reasoning_level?: import("./lib/modelSelectionTypes").ReasoningLevel | null;
   created_at: string;
@@ -156,7 +158,6 @@ export interface WordCitation {
   marker?: string | null;
   quote?: string | null;
   text?: string | null;
-  quotes?: { quote?: string | null; text?: string | null }[] | null;
 }
 
 export type { WordEditResolutionStatus } from "@mike/contracts";
@@ -166,7 +167,7 @@ export interface Message {
   role: "user" | "assistant";
   content: string;
   files?: { filename: string; document_id?: string }[];
-  workflow?: { id: string; title: string };
+  skill?: { id: string; title: string };
   /** The playbook the user attached to this message, shown as a pill. */
   playbook?: { id: string; title: string };
   /** Assistant turns preserve their content and activity in event order. */
@@ -177,7 +178,7 @@ export interface Message {
   citations?: WordCitation[];
 }
 
-export interface Workflow {
+export interface Skill {
   id: string;
   metadata: {
     title: string;
@@ -206,14 +207,14 @@ export interface Playbook {
 
 export interface QuickAction {
   id: string;
-  workflow_id: string;
+  skill_id: string;
   name?: string | null;
   prompt: string;
   document_upload: boolean;
   surface: "app" | "word";
   enabled: boolean;
   sort_order: number;
-  workflow: { id: string; title: string };
+  skill: { id: string; title: string };
 }
 
 /**

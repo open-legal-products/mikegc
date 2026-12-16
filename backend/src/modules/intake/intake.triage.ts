@@ -1,5 +1,5 @@
 import { getOrgRole, isOrgAdmin } from "../../lib/access";
-import type { UserApiKeys } from "../../lib/llm";
+import type { UsageContext, UserApiKeys } from "../../lib/llm";
 import {
   CLAUDE_LOW_MODELS,
   CLAUDE_MID_MODELS,
@@ -114,10 +114,22 @@ export type TriageRule = {
   assignee_id: string;
   /** Whether MikeGC preprocesses what the rule assigns, and following what. */
   preprocess: boolean;
-  preprocess_with: { kind: "workflow" | "playbook"; id: string } | null;
+  preprocess_with: { kind: "skill" | "playbook"; id: string } | null;
 };
 
-export type TriageModel = { model: string; apiKeys: UserApiKeys | undefined };
+export type TriageModel = {
+  model: string;
+  apiKeys: UserApiKeys | undefined;
+  /** Who the run's tokens are recorded against, and in which workspace. */
+  usage: Pick<UsageContext, "userId" | "orgId">;
+};
+
+/**
+ * Stands in for the person intake runs as once the one who saved its settings
+ * has no account left: the run then uses the deployment's keys and belongs
+ * to nobody, and usage recording keeps only rows whose person exists.
+ */
+const NO_ONE = "00000000-0000-0000-0000-000000000000";
 
 /**
  * The keys intake's AI runs with: the organization's keys as the owner or
@@ -177,8 +189,9 @@ export function defaultPreprocessingModel(available: string[]): string | null {
 
 /**
  * The model and keys triage or preprocessing runs with: the model the
- * organization chose for it, if it still has a key. Null when none is chosen
- * or its key has gone; neither runs without a model.
+ * organization chose for it, if it still has a key, recorded as the usage
+ * of the person intake runs as. Null when none is chosen or its key has
+ * gone; neither runs without a model.
  */
 export async function resolveIntakeModel(
   db: Db,
@@ -188,7 +201,9 @@ export async function resolveIntakeModel(
 ): Promise<TriageModel | null> {
   if (!model) return null;
   const { apiKeys, available } = await intakeApiKeys(db, orgId, configuredBy);
-  return hasApiKeyForModel(model, available) ? { model, apiKeys } : null;
+  return hasApiKeyForModel(model, available)
+    ? { model, apiKeys, usage: { userId: configuredBy ?? NO_ONE, orgId } }
+    : null;
 }
 
 /**
@@ -220,7 +235,7 @@ export async function loadTriageRules(
       condition: string;
       assignee_id: string;
       preprocess: boolean;
-      preprocess_kind: "workflow" | "playbook" | null;
+      preprocess_kind: "skill" | "playbook" | null;
       preprocess_ref: string | null;
     }[]
   ).map((r) => ({

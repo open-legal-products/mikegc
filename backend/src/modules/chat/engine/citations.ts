@@ -1,7 +1,14 @@
-import { type DocIndex, type DocStore, resolveDoc } from "./types";
+import { type DocIndex, type DocStore, resolveDoc, resolveDocLabel } from "./types";
+import {
+  isExternalSourceDocumentId,
+  sourceProviderFor,
+  stampSourceDocument,
+} from "../../source-documents/sourceDocuments.service";
+import { quoteOccursVerbatim } from "./tools/externalSources";
 import {
   normalizeCaseDocument,
   sourceDocumentType,
+  type SourceDocument,
   type SourceDocumentQuote,
 } from "../../../lib/sourceDocuments";
 
@@ -9,7 +16,11 @@ import {
 // Internal citation parse types
 // ---------------------------------------------------------------------------
 
-type DocumentQuote = {
+// A citation backs one marker with one quote.
+type ParsedDocumentCitation = {
+  kind: "document";
+  ref: number;
+  doc_id: string;
   page: number | string;
   quote: string;
   // Spreadsheet sources are located by cell instead of page: `sheet` is the
@@ -18,32 +29,18 @@ type DocumentQuote = {
   cell?: string;
 };
 
-type ParsedDocumentCitation = {
-  kind: "document";
-  ref: number;
-  doc_id: string;
-  page: number | string;
-  quote: string;
-  sheet?: string;
-  cell?: string;
-  quotes: DocumentQuote[];
-};
-
 type ParsedCaseCitation = {
   kind: "case";
   ref: number;
   cluster_id: number;
-  quotes: {
-    opinionId: number | null;
-    type: string | null;
-    author: string | null;
-    quote: string;
-  }[];
+  opinion_id: number | null;
+  quote: string;
 };
 
-type ParsedCitation = ParsedDocumentCitation | ParsedCaseCitation;
+export type ParsedCitation = ParsedDocumentCitation | ParsedCaseCitation;
 
-function normalizeCitation(raw: unknown): ParsedCitation | null {
+/** One citation entry as the model wrote it, or null when it is unusable. */
+export function normalizeCitation(raw: unknown): ParsedCitation | null {
   if (!raw || typeof raw !== "object") return null;
   const c = raw as Record<string, unknown>;
   const markerRef =
@@ -56,8 +53,11 @@ function normalizeCitation(raw: unknown): ParsedCitation | null {
       : Number.isFinite(markerRef)
         ? markerRef
         : null;
-  if (typeof ref !== "number") return null;
+  if (typeof ref !== "number" || !Number.isSafeInteger(ref) || ref < 1) return null;
+  // An entry listing quotes would lose all but one of them.
+  if (c.quotes !== undefined) return null;
   const quote = typeof c.quote === "string" ? c.quote : c.text;
+  if (typeof quote !== "string" || !quote.trim()) return null;
 
   const rawClusterId =
     typeof c.cluster_id === "number"
@@ -70,33 +70,26 @@ function normalizeCitation(raw: unknown): ParsedCitation | null {
             ? Number.parseInt(c.clusterId, 10)
             : NaN;
   if (Number.isFinite(rawClusterId) && rawClusterId > 0) {
-    const quotes = normalizeCaseCitationQuotes(c);
-    if (!quotes.length) {
-      if (typeof quote !== "string" || !quote) return null;
-      quotes.push({ opinionId: null, type: null, author: null, quote });
-    }
-    return { kind: "case", ref, cluster_id: Math.floor(rawClusterId), quotes };
+    return {
+      kind: "case",
+      ref,
+      cluster_id: Math.floor(rawClusterId),
+      opinion_id:
+        typeof c.opinion_id === "number" && Number.isFinite(c.opinion_id)
+          ? Math.floor(c.opinion_id)
+          : null,
+      quote,
+    };
   }
 
   if (typeof c.doc_id !== "string") return null;
-  const quotes = normalizeDocumentCitationQuotes(c);
-  if (!quotes.length) {
-    if (typeof quote !== "string" || !quote) return null;
-    quotes.push({
-      page: normalizeCitationPage(c.page),
-      quote,
-      ...normalizeCellLocator(c),
-    });
-  }
   return {
     kind: "document",
     ref,
     doc_id: c.doc_id,
-    page: quotes[0].page,
-    quote: quotes[0].quote,
-    sheet: quotes[0].sheet,
-    cell: quotes[0].cell,
-    quotes,
+    page: normalizeCitationPage(c.page),
+    quote,
+    ...normalizeCellLocator(c),
   };
 }
 
@@ -122,196 +115,33 @@ function normalizeCitationPage(value: unknown): number | string {
   }
 }
 
-function normalizeDocumentCitationQuotes(
-  c: Record<string, unknown>,
-): DocumentQuote[] {
-  if (!Array.isArray(c.quotes)) return [];
-  return c.quotes
-    .slice(0, 3)
-    .map((raw): DocumentQuote | null => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-      const row = raw as Record<string, unknown>;
-      const text = typeof row.quote === "string" ? row.quote : row.text;
-      if (typeof text !== "string" || !text.trim()) return null;
-      // Fall back to the top-level sheet/cell so a citation can set them once.
-      return {
-        page: normalizeCitationPage(row.page ?? c.page),
-        quote: text,
-        ...normalizeCellLocator({
-          sheet: row.sheet ?? c.sheet,
-          cell: row.cell ?? c.cell,
-        }),
-      };
-    })
-    .filter((quote): quote is DocumentQuote => !!quote);
-}
-
-function normalizeCaseCitationQuotes(c: Record<string, unknown>) {
-  if (!Array.isArray(c.quotes)) return [];
-  return c.quotes
-    .slice(0, 3)
-    .map((raw) => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-      const row = raw as Record<string, unknown>;
-      const text = typeof row.quote === "string" ? row.quote : row.text;
-      if (typeof text !== "string" || !text.trim()) return null;
-      const opinionId =
-        typeof row.opinion_id === "number" && Number.isFinite(row.opinion_id)
-          ? Math.floor(row.opinion_id)
-          : typeof row.opinionId === "number" && Number.isFinite(row.opinionId)
-            ? Math.floor(row.opinionId)
-            : null;
-      return {
-        opinionId,
-        type: typeof row.type === "string" ? row.type : null,
-        author: typeof row.author === "string" ? row.author : null,
-        quote: text,
-      };
-    })
-    .filter(
-      (quote): quote is {
-        opinionId: number | null;
-        type: string | null;
-        author: string | null;
-        quote: string;
-      } => !!quote,
-    );
-}
-
 // ---------------------------------------------------------------------------
-// Citation block constants and parsers
+// Limits
 // ---------------------------------------------------------------------------
 
-export const CITATIONS_BLOCK_RE = /<CITATIONS>\s*([\s\S]*?)\s*<\/CITATIONS>/;
-export const CITATIONS_OPEN_TAG = "<CITATIONS>";
-export const CITATIONS_CLOSE_TAG = "</CITATIONS>";
+export const MAX_CITATIONS = 50;
+export const MAX_CITATION_PAYLOAD_BYTES = 5_000_000;
 
-type CitationParseDiagnostics = {
-  hasBlock: boolean;
-  rawLength: number;
-  error: string | null;
-};
-
-export function parseCitationsWithDiagnostics(text: string): {
-  citations: ParsedCitation[];
-  diagnostics: CitationParseDiagnostics;
-} {
-  const match = text.match(CITATIONS_BLOCK_RE);
-  if (!match) {
-    return { citations: [], diagnostics: { hasBlock: false, rawLength: 0, error: null } };
+export function limitCitationPayload(citations: unknown[]): unknown[] {
+  const limited: unknown[] = [];
+  let totalBytes = 2; // JSON array brackets.
+  for (const citation of citations) {
+    if (citation == null) continue;
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(citation);
+    } catch {
+      continue;
+    }
+    if (serialized === undefined) continue;
+    const bytes = Buffer.byteLength(serialized, "utf8") + (limited.length ? 1 : 0);
+    if (totalBytes + bytes > MAX_CITATION_PAYLOAD_BYTES) continue;
+    limited.push(citation);
+    totalBytes += bytes;
   }
-  const raw = match[1] ?? "";
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return {
-        citations: [],
-        diagnostics: { hasBlock: true, rawLength: raw.length, error: "CITATIONS block JSON was not an array." },
-      };
-    }
-    return {
-      citations: parsed.map(normalizeCitation).filter((c): c is ParsedCitation => c !== null),
-      diagnostics: { hasBlock: true, rawLength: raw.length, error: null },
-    };
-  } catch (error) {
-    return {
-      citations: [],
-      diagnostics: {
-        hasBlock: true,
-        rawLength: raw.length,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    };
-  }
+  return limited;
 }
 
-export function parseCitations(text: string): ParsedCitation[] {
-  return parseCitationsWithDiagnostics(text).citations;
-}
-
-/**
- * Completed citation objects from a CITATIONS block that is still streaming.
- *
- * The parser keeps its scan state between `push` calls, so each delta costs
- * work proportional to its own length: nothing already scanned is read,
- * split or JSON-parsed again. `push` returns only the citations completed by
- * that delta. Like the whole-buffer parse it replaces, it stops at the close
- * tag (even one split across deltas) or at the array's closing `]`, and skips
- * an object that does not parse as a citation.
- */
-export function createPartialCitationParser(): {
-  push: (delta: string) => ParsedCitation[];
-} {
-  let finished = false;
-  let arrayStarted = false;
-  let inString = false;
-  let escaped = false;
-  let depth = 0;
-  // Text of the object being read, from its `{` up to the end of the
-  // previous delta; the current delta's part is sliced once it closes.
-  let objectCarry: string | null = null;
-  // How many leading characters of CITATIONS_CLOSE_TAG the input has
-  // just matched. The tag's characters never change the JSON scan state,
-  // so the scan can run ahead before the tag is recognised.
-  let closeMatched = 0;
-
-  const push = (delta: string): ParsedCitation[] => {
-    const completed: ParsedCitation[] = [];
-    if (finished) return completed;
-    let objectStart = objectCarry === null ? -1 : 0;
-    for (let i = 0; i < delta.length; i += 1) {
-      const char = delta[i];
-      if (char === CITATIONS_CLOSE_TAG[closeMatched]) {
-        closeMatched += 1;
-        if (closeMatched === CITATIONS_CLOSE_TAG.length) {
-          finished = true;
-          break;
-        }
-      } else {
-        closeMatched = char === CITATIONS_CLOSE_TAG[0] ? 1 : 0;
-      }
-      if (!arrayStarted) {
-        if (char === "[") arrayStarted = true;
-        continue;
-      }
-      if (escaped) { escaped = false; continue; }
-      if (char === "\\") { escaped = inString; continue; }
-      if (char === '"') { inString = !inString; continue; }
-      if (inString) continue;
-      if (char === "{") {
-        if (depth === 0) {
-          objectStart = i;
-          objectCarry = "";
-        }
-        depth += 1;
-      } else if (char === "}") {
-        if (depth === 0) continue;
-        depth -= 1;
-        if (depth === 0 && objectCarry !== null) {
-          const raw = objectCarry + delta.slice(objectStart, i + 1);
-          objectCarry = null;
-          objectStart = -1;
-          try {
-            const citation = normalizeCitation(JSON.parse(raw));
-            if (citation) completed.push(citation);
-          } catch { /* ignore incomplete/malformed partial object */ }
-        }
-      } else if (char === "]" && depth === 0) {
-        finished = true;
-        break;
-      }
-    }
-    if (!finished && objectCarry !== null) {
-      objectCarry += delta.slice(Math.max(objectStart, 0));
-    }
-    return completed;
-  };
-  return { push };
-}
-
-export function parsePartialCitationObjects(text: string): ParsedCitation[] {
-  return createPartialCitationParser().push(text);
-}
 
 type CasesByClusterId = Map<number, {
   caseName: string | null;
@@ -321,6 +151,57 @@ type CasesByClusterId = Map<number, {
   dateFiled: string | null;
 }>;
 
+/**
+ * A citation of a source read from a provider during this request. The
+ * source is not an upload: there is no page or version. A provider that
+ * verifies quotes exactly accepts a quote only when it occurs verbatim in
+ * the canonical text, so a changed legal quotation can never be surfaced as
+ * verified; such a citation is returned null when its quote fails. A
+ * provider that verifies tolerantly leaves the quote to the end-of-turn
+ * verification, like an upload's; until that runs it is marked unverified,
+ * so a turn that ends before verification (a stopped stream) never stores
+ * it as verified. A source no provider owns cannot occur in production
+ * (every registered source comes from a provider) and is treated as exact,
+ * the safe default.
+ */
+function createExternalSourceCitation(
+  citation: ParsedDocumentCitation,
+  label: string,
+  document: SourceDocument,
+  text: string,
+) {
+  const exact = sourceProviderFor(document.document_id)?.quoteVerification !== "fuzzy";
+  if (exact && !quoteOccursVerbatim(text, citation.quote)) {
+    return null;
+  }
+  const subdocumentId = document.subdocuments?.[0]?.document_id;
+  const quote: SourceDocumentQuote = {
+    quote: citation.quote,
+    verification: { verified: exact },
+    target: subdocumentId ? { subdocument_id: subdocumentId } : {},
+  };
+  return {
+    type: "citation_data",
+    kind: "document",
+    ref: citation.ref,
+    document: { ...document, quote },
+    doc_id: label,
+    document_id: document.document_id,
+    version_id: null,
+    version_number: null,
+    filename: document.title,
+    verified: exact,
+    page: citation.page,
+    quote: citation.quote,
+  };
+}
+
+/**
+ * Builds the citation annotation for one parsed citation, or null when the
+ * citation names a request-scoped external source of an exact provider whose
+ * quote does not occur verbatim in it, or a provider id that was never read in
+ * this request (callers drop those).
+ */
 export function createCitation(
   citation: ParsedCitation,
   docIndex: DocIndex,
@@ -329,15 +210,20 @@ export function createCitation(
 ) {
   if (citation.kind === "case") {
     const caseRecord = casesByClusterId?.get(citation.cluster_id);
-    const document = normalizeCaseDocument({
-      clusterId: citation.cluster_id,
-      caseName: caseRecord?.caseName,
-      citations: caseRecord?.citations,
-      url: caseRecord?.url,
-      pdfUrl: caseRecord?.pdfUrl,
-      dateFiled: caseRecord?.dateFiled,
-      quotes: citation.quotes,
-    });
+    // Stamped like every registry document, so the client learns the
+    // origin from the wire rather than from the document type.
+    const document = stampSourceDocument(
+      normalizeCaseDocument({
+        clusterId: citation.cluster_id,
+        caseName: caseRecord?.caseName,
+        citations: caseRecord?.citations,
+        url: caseRecord?.url,
+        pdfUrl: caseRecord?.pdfUrl,
+        dateFiled: caseRecord?.dateFiled,
+        quote: citation.quote,
+        opinionId: citation.opinion_id,
+      }),
+    );
     return {
       type: "citation_data",
       kind: "case",
@@ -349,23 +235,56 @@ export function createCitation(
       url: caseRecord?.url ?? null,
       pdfUrl: caseRecord?.pdfUrl ?? null,
       dateFiled: caseRecord?.dateFiled ?? null,
-      quotes: citation.quotes,
+      opinion_id: citation.opinion_id,
+      quote: citation.quote,
     };
   }
 
-  const docInfo = resolveDoc(citation.doc_id, docIndex);
-  const requestScopedDocument = docStore?.get(citation.doc_id);
-  const documentId = docInfo?.document_id ?? citation.doc_id;
+  // An external source may be cited by its handle, its title or the
+  // provider's document id, and must resolve through the request-scoped
+  // store rather than fall through to the tolerant uploaded-document path.
+  const sourceLabel = docStore
+    ? resolveDocLabel(citation.doc_id, docStore, docIndex)
+    : null;
+  const sourceEntry = sourceLabel ? docStore?.get(sourceLabel) : undefined;
+  // A title shared by two sources cannot identify which one owns the quote.
+  if (docStore && !docStore.has(citation.doc_id) && citation.doc_id === sourceEntry?.filename) {
+    let matches = 0;
+    for (const entry of docStore.values()) {
+      if (entry.filename === citation.doc_id && ++matches > 1) return null;
+    }
+  }
+  if (sourceLabel && sourceEntry?.external_source) {
+    return createExternalSourceCitation(
+      citation,
+      sourceLabel,
+      sourceEntry.external_source,
+      sourceEntry.inline_text ?? "",
+    );
+  }
+
+  const label = sourceLabel ?? citation.doc_id;
+  const docInfo = resolveDoc(label, docIndex);
+  // A provider's document id cited without that source having been read in
+  // this request has no text to verify against: it never becomes a citation.
+  if (
+    isExternalSourceDocumentId(citation.doc_id) ||
+    (docInfo && isExternalSourceDocumentId(docInfo.document_id))
+  ) {
+    return null;
+  }
+  const requestScopedDocument = docStore?.get(label);
+  const documentId = docInfo?.document_id ?? label;
   const filename =
     docInfo?.filename ?? requestScopedDocument?.filename ?? citation.doc_id;
-  const quotes: SourceDocumentQuote[] = citation.quotes.map((quote) => ({
-    quote: quote.quote,
+  const quote: SourceDocumentQuote = {
+    quote: citation.quote,
     target: {
-      page: quote.page,
-      ...(quote.sheet ? { sheet: quote.sheet } : {}),
-      ...(quote.cell ? { cell: quote.cell } : {}),
+      page: citation.page,
+      ...(citation.sheet ? { sheet: citation.sheet } : {}),
+      ...(citation.cell ? { cell: citation.cell } : {}),
     },
-  }));
+  };
   return {
     type: "citation_data",
     kind: "document",
@@ -375,11 +294,11 @@ export function createCitation(
       title: filename,
       type: sourceDocumentType(filename),
       metadata: [],
-      quotes,
+      quote,
       version_id: docInfo?.version_id ?? null,
       version_number: docInfo?.version_number ?? null,
     },
-    doc_id: citation.doc_id,
+    doc_id: label,
     document_id: docInfo?.document_id,
     version_id: docInfo?.version_id ?? null,
     version_number: docInfo?.version_number ?? null,
@@ -388,6 +307,5 @@ export function createCitation(
     quote: citation.quote,
     sheet: citation.sheet,
     cell: citation.cell,
-    quotes: citation.quotes,
   };
 }

@@ -16,8 +16,27 @@ import {
   getUserExportStatus,
   startUserExport,
   type AuditEvent,
+  type Org,
 } from "@/app/lib/mikeApi";
 import MyActivitySettingsPage from "./page";
+
+// The organizations the person belongs to, as the app shell's provider
+// would supply them. `null` is "not loaded", as outside the provider.
+const workspaceState = vi.hoisted(() => ({
+  organizations: null as Org[] | null,
+}));
+vi.mock("@/app/contexts/WorkspaceContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/contexts/WorkspaceContext")>()),
+  useWorkspace: () => ({
+    workspaceId: null,
+    organizations: workspaceState.organizations,
+    activeOrganization: null,
+    orgApiKeys: null,
+    setWorkspace: () => {},
+    refreshOrganizations: async () => {},
+    refreshOrgApiKeys: async () => {},
+  }),
+}));
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -135,7 +154,9 @@ describe("MyActivitySettingsPage", () => {
     expect(
       screen.getByRole("button", { name: "Audit log actions" }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("Organization").length).toBeGreaterThan(
+    // An organization's audit log is its owners' and admins' alone, so it
+    // leads back to Organization Settings.
+    expect(screen.getAllByText("Organization Settings").length).toBeGreaterThan(
       0,
     );
   });
@@ -157,6 +178,7 @@ describe("MyActivitySettingsPage", () => {
   });
 
   beforeEach(() => {
+    workspaceState.organizations = null;
     // Pin local calendar dates while retaining real timers for user-event.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
@@ -199,7 +221,29 @@ describe("MyActivitySettingsPage", () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // An export a test starts keeps polling after the test's last assertion.
+    // Left running, its next poll lands in the following test and is counted
+    // there ("called 2 times, but got 3" on a slow runner), so every test
+    // waits for the exports it started to end before the next one begins.
+    await waitFor(async () => {
+      const started = (
+        await Promise.allSettled(
+          mockedStartUserExport.mock.results.map((result) => result.value),
+        )
+      ).filter((outcome) => outcome.status === "fulfilled").length;
+      const polls = await Promise.allSettled(
+        mockedGetUserExportStatus.mock.results.map((result) => result.value),
+      );
+      const ended = (name: string) =>
+        polls.filter(
+          (poll) => poll.status === "fulfilled" && poll.value?.status === name,
+        ).length;
+      expect(ended("done") + ended("failed")).toBeGreaterThanOrEqual(started);
+      expect(mockedDownloadUserExport.mock.calls.length).toBeGreaterThanOrEqual(
+        ended("done"),
+      );
+    });
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -253,14 +297,20 @@ describe("MyActivitySettingsPage", () => {
     expect(
       screen.getByRole("button", { name: "Filter by action" }),
     ).toBeInTheDocument();
-    const applicationHeader = screen.getByText("Application", {
+    const featureHeader = screen.getByText("Feature", {
       exact: true,
     }).parentElement!;
     expect(
-      within(applicationHeader).getByRole("button", {
-        name: "Filter by application",
+      within(featureHeader).getByRole("button", {
+        name: "Filter by feature",
       }),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Application")).not.toBeInTheDocument();
+    // Someone with only Personal has nothing to tell apart.
+    expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Filter by workspace" }),
+    ).not.toBeInTheDocument();
     const row = screen.getByRole("button", {
       name: `View details for ${EVENT.title}`,
     });
@@ -281,10 +331,14 @@ describe("MyActivitySettingsPage", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "Filter by application" }),
+      screen.getByRole("button", { name: "Filter by feature" }),
     );
+    // Playbooks carries its sidebar icon like the other features.
+    expect(
+      screen.getByRole("menuitem", { name: "Playbooks" }).querySelector("img"),
+    ).not.toBeNull();
     await user.click(
-      screen.getByRole("menuitem", { name: "Word" }),
+      screen.getByRole("menuitem", { name: "Word add-in" }),
     );
     await waitFor(() =>
       expect(mockedGetAuditHistory).toHaveBeenLastCalledWith(
@@ -293,9 +347,9 @@ describe("MyActivitySettingsPage", () => {
       ),
     );
     await user.click(
-      screen.getByRole("button", { name: "Filter by application" }),
+      screen.getByRole("button", { name: "Filter by feature" }),
     );
-    await user.click(screen.getByRole("menuitem", { name: "All applications" }));
+    await user.click(screen.getByRole("menuitem", { name: "All features" }));
     await waitFor(() =>
       expect(mockedGetAuditHistory).toHaveBeenLastCalledWith(
         expect.objectContaining({ surface: undefined, page: 1 }),
@@ -334,6 +388,102 @@ describe("MyActivitySettingsPage", () => {
         sortDirection: "asc",
         ...expectedDefaultDateRange(),
       }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("names each row's workspace and narrows personal activity to one, including its export", async () => {
+    const user = userEvent.setup();
+    workspaceState.organizations = [
+      { id: "org-a", name: "Acme LLP", created_by: null, role: "member" },
+      { id: "org-b", name: "Beacon Partners", created_by: null, role: "admin" },
+    ];
+    mockedGetAuditHistory.mockResolvedValue({
+      events: [
+        EVENT,
+        { ...EVENT, id: "event-2", title: "Firm memo", org_id: "org-a", org_name: "Acme LLP" },
+        { ...EVENT, id: "event-3", title: "Old matter", org_id: "org-gone", org_name: null },
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 50,
+    });
+    render(<MyActivitySettingsPage />);
+    await screen.findByText(EVENT.title!);
+
+    const row = (title: string) =>
+      screen.getByRole("button", { name: `View details for ${title}` });
+    expect(within(row(EVENT.title!)).getByTitle("Personal")).toHaveTextContent("Personal");
+    expect(within(row("Firm memo")).getByTitle("Acme LLP")).toBeVisible();
+    // An organization that no longer exists is still not passed off as Personal.
+    expect(within(row("Old matter")).getByTitle("Organization")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Filter by workspace" }));
+    expect(screen.getByRole("menuitem", { name: "All workspaces" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Personal" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Beacon Partners" })).toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Acme LLP" }));
+    await waitFor(() =>
+      expect(mockedGetAuditHistory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspace: "org-a", page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+
+    await user.click(screen.getByRole("button", { name: "My Activity actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Export" }));
+    await user.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() =>
+      expect(mockedStartUserExport).toHaveBeenCalledWith(
+        "audit-csv",
+        expect.objectContaining({ workspace: "org-a" }),
+      ),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Filter by workspace" }));
+    await user.click(screen.getByRole("menuitem", { name: "All workspaces" }));
+    await waitFor(() =>
+      expect(mockedGetAuditHistory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspace: undefined, page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it("shows the workspace in event details for personal activity only", async () => {
+    const user = userEvent.setup();
+    mockedGetAuditHistory.mockResolvedValue({
+      events: [{ ...EVENT, org_id: "org-a", org_name: "Acme LLP", surface: "word" }],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+    });
+    render(<MyActivitySettingsPage />);
+    // A row from an organization shows the column even with no memberships loaded.
+    expect(await screen.findByTitle("Acme LLP")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: `View details for ${EVENT.title}` }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Workspace")).toBeInTheDocument();
+    expect(within(dialog).getByText("Feature")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Word add-in").length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText("Application")).not.toBeInTheDocument();
+  });
+
+  it("never offers a workspace filter in an organization's audit log", async () => {
+    workspaceState.organizations = [
+      { id: "org-a", name: "Acme LLP", created_by: null, role: "owner" },
+    ];
+    mockedGetAuditHistory.mockResolvedValue({
+      events: [{ ...EVENT, org_id: "org-a" }],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+    });
+    render(<AuditHistory orgId="org-a" />);
+    await screen.findByText(EVENT.title!);
+    expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
+    expect(mockedGetAuditHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ orgId: "org-a", workspace: undefined }),
       expect.any(AbortSignal),
     );
   });
@@ -666,12 +816,15 @@ describe("MyActivitySettingsPage", () => {
 
   it("polls the export job until it finishes before downloading", async () => {
     const user = userEvent.setup();
-    mockedGetUserExportStatus
-      .mockResolvedValueOnce({ status: "pending" })
-      .mockResolvedValueOnce({
-        status: "done",
-        filename: "my-activity.csv",
-      });
+    // An earlier test's export can still be polling (unmounting does not stop
+    // it), so this one has its own id and counts only its own polls.
+    mockedStartUserExport.mockResolvedValue({ export_id: "export-polled" });
+    let polls = 0;
+    mockedGetUserExportStatus.mockImplementation(async (id) =>
+      id === "export-polled" && ++polls === 1
+        ? { status: "pending" }
+        : { status: "done", filename: "my-activity.csv" },
+    );
 
     render(<MyActivitySettingsPage />);
     await screen.findByText(EVENT.title!);
@@ -682,14 +835,14 @@ describe("MyActivitySettingsPage", () => {
     expect(mockedStartUserExport).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Export CSV" }));
 
-    await waitFor(() =>
-      expect(mockedGetUserExportStatus).toHaveBeenCalledTimes(2),
-    );
     // The download starts after the second status call resolves, a tick
     // later than the call itself; asserting it synchronously raced on CI.
     await waitFor(() =>
-      expect(mockedDownloadUserExport).toHaveBeenCalledWith("export-1"),
+      expect(mockedDownloadUserExport).toHaveBeenCalledWith("export-polled"),
     );
+    expect(
+      mockedGetUserExportStatus.mock.calls.filter(([id]) => id === "export-polled"),
+    ).toHaveLength(2);
   });
 
   it("keeps the export modal open with a retryable error when the job fails", async () => {
@@ -921,7 +1074,7 @@ describe("MyActivitySettingsPage", () => {
           ...EVENT,
           user_email: email,
           detail: {
-            workflow_id: "workflow-123",
+            skill_id: "skill-123",
             enabled: false,
             model_count: 0,
             settings: { mode: "review" },
@@ -945,7 +1098,7 @@ describe("MyActivitySettingsPage", () => {
     expect(
       modal.getByRole("heading", { name: "Document edited" }),
     ).toBeVisible();
-    const metadata = modal.getByText(/"workflow_id": "workflow-123"/);
+    const metadata = modal.getByText(/"skill_id": "skill-123"/);
     expect(metadata).not.toBeVisible();
     await user.click(modal.getByText("Technical details"));
     expect(metadata).toBeVisible();

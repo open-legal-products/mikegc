@@ -9,6 +9,9 @@ import { WorkspaceProvider } from "@/app/contexts/WorkspaceContext";
 import { SidebarContext } from "@/app/contexts/SidebarContext";
 import { PageChromeContext } from "@/app/contexts/PageChromeContext";
 import { AppSidebar } from "@/app/components/shared/AppSidebar";
+import { DesktopTitlebar } from "@/app/components/shared/DesktopTitlebar";
+import { useResponsiveSidebar } from "@/app/hooks/useResponsiveSidebar";
+import { useContentAreaInsets } from "@/app/hooks/useContentAreaInsets";
 import { preloadSidebarIcons } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { FullScreenLoader } from "@/app/components/shared/FullScreenLoader";
 import { IntakeNotifications } from "@/app/components/intake/IntakeNotifications";
@@ -36,54 +39,20 @@ export default function MikeLayout({
         /^\/projects\/[^/]+\/assistant\/chat\/[^/]+\/?$/.test(pathname);
     const [mobileActionsContainer, setMobileActionsContainer] =
         useState<HTMLDivElement | null>(null);
+    const [mobileBackContainer, setMobileBackContainer] =
+        useState<HTMLDivElement | null>(null);
+    const [mobileTitleContainer, setMobileTitleContainer] =
+        useState<HTMLDivElement | null>(null);
 
-    const [isSidebarOpenDesktop, setIsSidebarOpenDesktop] = useState(() => {
-        if (typeof window !== "undefined") {
-            const saved = localStorage.getItem("sidebarOpen");
-            return saved !== null ? saved === "true" : true;
-        }
-        return true;
-    });
+    // Where the page beside the sidebar sits, for notices and confirmations
+    // to centre on.
+    const contentAreaRef = useContentAreaInsets();
 
-    const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
-        if (typeof window !== "undefined" && window.innerWidth < 768) {
-            return false;
-        }
-        return true;
-    });
-
-    // Persist what is actually on screen. The mount initializer above reads
-    // this key back but `isSidebarOpen` starts open on desktop regardless, so
-    // storing anything else leaves the restored preference disagreeing with
-    // the rendered sidebar and the first toggle click is spent re-syncing
-    // them. Remembering a collapsed sidebar across reloads needs the mount
-    // path to apply the stored value too — a separate change.
-    useEffect(() => {
-        if (typeof window !== "undefined" && window.innerWidth >= 768) {
-            localStorage.setItem("sidebarOpen", isSidebarOpen.toString());
-        }
-    }, [isSidebarOpenDesktop]);
-
-    useEffect(() => {
-        if (typeof window === "undefined") return;
-        const handleResize = () => {
-            const isSmall = window.innerWidth < 768;
-            if (isSmall && isSidebarOpen) setIsSidebarOpen(false);
-            else if (!isSmall && !isSidebarOpen)
-                setIsSidebarOpen(isSidebarOpenDesktop);
-        };
-        window.addEventListener("resize", handleResize);
-        return () => window.removeEventListener("resize", handleResize);
-    }, [isSidebarOpen, isSidebarOpenDesktop]);
-
-    const handleSidebarToggle = () => {
-        if (window.innerWidth >= 768) {
-            setIsSidebarOpenDesktop(!isSidebarOpenDesktop);
-            setIsSidebarOpen(!isSidebarOpenDesktop);
-        } else {
-            setIsSidebarOpen(!isSidebarOpen);
-        }
-    };
+    const {
+        isOpen: isSidebarOpen,
+        toggle: handleSidebarToggle,
+        setOpen: setSidebarOpen,
+    } = useResponsiveSidebar();
 
     const handleMobileActionsContainerRef = useCallback(
         (node: HTMLDivElement | null) => {
@@ -92,20 +61,27 @@ export default function MikeLayout({
         [],
     );
 
-    const setSidebarOpen = useCallback((open: boolean) => {
-        const isSmall =
-            typeof window !== "undefined" && window.innerWidth < 768;
-        if (isSmall) {
-            if (!open) setIsSidebarOpen(false);
-            return;
-        }
-        setIsSidebarOpen(open);
-        setIsSidebarOpenDesktop(open);
-    }, []);
+    const handleMobileBackContainerRef = useCallback(
+        (node: HTMLDivElement | null) => {
+            setMobileBackContainer(node);
+        },
+        [],
+    );
+
+    const handleMobileTitleContainerRef = useCallback(
+        (node: HTMLDivElement | null) => {
+            setMobileTitleContainer(node);
+        },
+        [],
+    );
 
     const pageChromeValue = useMemo(
-        () => ({ mobileActionsContainer }),
-        [mobileActionsContainer],
+        () => ({
+            mobileActionsContainer,
+            mobileBackContainer,
+            mobileTitleContainer,
+        }),
+        [mobileActionsContainer, mobileBackContainer, mobileTitleContainer],
     );
 
     const sidebarValue = useMemo(() => ({ setSidebarOpen }), [setSidebarOpen]);
@@ -129,17 +105,22 @@ export default function MikeLayout({
                 <PageChromeContext.Provider value={pageChromeValue}>
                     <SidebarContext.Provider value={sidebarValue}>
                         <div className="h-dvh flex flex-col bg-app-background">
-                            <div className="flex-1 flex min-w-0 overflow-visible">
+                            <DesktopTitlebar />
+                            <div className="flex-1 flex min-h-0 min-w-0 overflow-visible">
                                 <AppSidebar
                                     isOpen={isSidebarOpen}
                                     onToggle={handleSidebarToggle}
                                 />
-                                <div className="flex-1 flex flex-col h-dvh md:overflow-hidden relative w-full">
+                                <div
+                                    ref={contentAreaRef}
+                                    data-slot="content-area"
+                                    className="flex-1 flex flex-col h-(--app-viewport-height) md:overflow-hidden relative w-full"
+                                >
                                     {/* Mobile header */}
                                     <div
                                         data-slot="mobile-header"
                                         className={cn(
-                                            "z-30 flex items-center gap-3 overflow-visible px-4 md:hidden",
+                                            "z-30 flex items-center gap-3 overflow-visible px-3 md:hidden",
                                             isChatPage
                                                 ? "pointer-events-none fixed inset-x-0 top-0 bg-transparent pb-2 pt-3"
                                                 : "relative shrink-0 pb-2 pt-3",
@@ -162,9 +143,26 @@ export default function MikeLayout({
                                                 <PanelLeft className="h-4 w-4" />
                                             </HeaderButtonUI>
                                         </HeaderButtonsUI>
+                                        {/* A page's way back, drawn here by
+                                            its breadcrumbs. */}
+                                        <div
+                                            ref={handleMobileBackContainerRef}
+                                            data-slot="mobile-back"
+                                            className="pointer-events-auto flex shrink-0 empty:hidden"
+                                        />
+                                        {/* A sheet page's title, after the
+                                            buttons on the left. */}
+                                        <div
+                                            ref={handleMobileTitleContainerRef}
+                                            data-slot="mobile-title"
+                                            className="pointer-events-auto flex min-w-0 flex-1 items-center empty:hidden"
+                                        />
+                                        {/* Beside a title, only as wide as
+                                            its buttons; the title takes the
+                                            rest. */}
                                         <div
                                             ref={handleMobileActionsContainerRef}
-                                            className="pointer-events-auto ml-auto flex min-w-0 flex-1 items-center justify-end"
+                                            className="pointer-events-auto ml-auto flex min-w-0 flex-1 items-center justify-end [[data-slot=mobile-title]:not(:empty)~&]:flex-initial"
                                         />
                                     </div>
                                     <main className="flex h-full w-full flex-1 flex-col overflow-y-auto md:overflow-hidden">

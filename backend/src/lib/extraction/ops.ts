@@ -2,9 +2,10 @@
 // does CPU-bound work on the whole file, so it runs outside the calling process (see
 // isolated.ts). Keep imports parser-only: this module is all the parser process loads.
 
+import { validateDocxPackage } from "../docxpackagevalidation";
 import { extractDocxBodyText } from "../docxTrackedChanges";
 import { extractPresentationText } from "../officeText";
-import { extractLegacyOfficeText, extractPdfTextForModel } from "../pdfText";
+import { extractLegacyOfficeText, extractPdfText, extractPdfTextForModel } from "../pdfText";
 import { spreadsheetToLLMText } from "../spreadsheet";
 import { extractDocumentMarkdown } from "./documentMarkdown";
 import { extractDocumentText } from "./documentText";
@@ -15,6 +16,7 @@ async function mammothRawText(bytes: ArrayBuffer): Promise<string> {
 }
 
 export const EXTRACTION_OPS = {
+  validateDocxPackage: async (bytes: ArrayBuffer) => ({ text: "", valid: await validateDocxPackage(bytes) }),
   /** Search index text (document.extract_text). */
   documentText: (bytes: ArrayBuffer, fileType: string) =>
     extractDocumentText(bytes, fileType),
@@ -32,6 +34,9 @@ export const EXTRACTION_OPS = {
   presentation: (bytes: ArrayBuffer) =>
     extractPresentationText(Buffer.from(bytes)),
   legacyOfficeText: (bytes: ArrayBuffer) => extractLegacyOfficeText(bytes),
+  // legacyOfficeText's second half, for a PDF the backend converted itself
+  // (isolated.ts: LibreOffice in its jail is started by the backend).
+  pdfText: (bytes: ArrayBuffer) => extractPdfText(bytes),
   rawText: (bytes: ArrayBuffer) => mammothRawText(bytes),
 };
 

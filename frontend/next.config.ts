@@ -1,7 +1,9 @@
+import { createRequire } from "node:module";
 import path from "node:path";
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
 import { releaseName } from "@mike/client";
+import { securityHeaders } from "./src/app/lib/securityHeaders";
 
 // The repository root: the parent of this directory, here and in the Docker
 // image (frontend/Dockerfile mirrors the layout at /app/frontend and
@@ -9,14 +11,43 @@ import { releaseName } from "@mike/client";
 // @mike/client (packages/ui, packages/client), live there.
 const REPO_ROOT = path.resolve(__dirname, "..");
 
+// The version and commit this build is stamped with: MIKE_VERSION and
+// GIT_SHA when given, else the checked-in VERSION file and the build
+// platform's commit or the checkout's HEAD. Loaded by source path, as the
+// Word webpack config does (packages/client/README.md): it reads files, so it
+// is not part of the package's browser-safe entry point.
+const { resolveBuildIdentity } = createRequire(__filename)(
+    path.join(REPO_ROOT, "packages", "client", "src", "releaseName.cjs"),
+) as {
+    resolveBuildIdentity: (env: NodeJS.ProcessEnv) => { version: string; gitSha: string };
+};
+const identity = resolveBuildIdentity({
+    ...process.env,
+    MIKE_VERSION: process.env.MIKE_VERSION || process.env.NEXT_PUBLIC_MIKE_VERSION,
+    GIT_SHA: process.env.GIT_SHA || process.env.NEXT_PUBLIC_GIT_SHA,
+});
+
 const nextConfig: NextConfig = {
     /* config options here */
-    // Standalone output emits a self-contained server (server.js + traced
-    // node_modules) that runs without the repo — the desktop app bundles it
-    // and runs it under Electron's own Node. Opt-in so the Docker image and
-    // dev workflow are untouched.
+    // Inlined into the browser bundle (instrumentation-client.ts) and the
+    // Next server (errorReporting.ts), so both name the same release.
+    env: {
+        NEXT_PUBLIC_MIKE_VERSION: identity.version,
+        NEXT_PUBLIC_GIT_SHA: identity.gitSha,
+    },
+    // Docker and the desktop app package the generated server and its traced dependencies.
     ...(process.env.NEXT_OUTPUT_STANDALONE === "1"
-        ? { output: "standalone" as const }
+        ? {
+              output: "standalone" as const,
+              // Sentry registers its Node diagnostics hook by file URL. The
+              // standalone trace otherwise omits the hook's ESM dependencies.
+              outputFileTracingIncludes: {
+                  "/*": [
+                      "./node_modules/@sentry/{server-runtime-injection,core,server-utils}/build/esm/**/*.{js,json}",
+                      "./node_modules/@sentry/conventions/dist/*.mjs",
+                  ],
+              },
+          }
         : {}),
     reactCompiler: true,
     typescript: {
@@ -51,6 +82,20 @@ const nextConfig: NextConfig = {
         ];
         return config;
     },
+    // Do not advertise the framework and version in every response.
+    poweredByHeader: false,
+    async headers() {
+        return [
+            {
+                // Every path except the /api proxy, which forwards the
+                // backend's own stricter helmet headers (no-referrer on the
+                // OAuth callbacks, default-src 'none'); a rule here would
+                // overwrite them.
+                source: "/:path((?!api(?:/|$)).*)",
+                headers: securityHeaders(process.env.NODE_ENV === "production"),
+            },
+        ];
+    },
     async rewrites() {
         return [
             {
@@ -75,6 +120,17 @@ const nextConfig: NextConfig = {
                 destination: "/settings/:path*",
                 permanent: true,
             },
+            // Skills were called workflows; saved links still open.
+            {
+                source: "/workflows",
+                destination: "/skills",
+                permanent: true,
+            },
+            {
+                source: "/workflows/:path*",
+                destination: "/skills/:path*",
+                permanent: true,
+            },
         ];
     },
     skipTrailingSlashRedirect: true,
@@ -93,11 +149,11 @@ const sourceMapUploadConfigured = Boolean(
 // The release the maps are uploaded under must be the string the SDKs tag
 // events with (packages/client/src/sentryEvent.ts reads the same
 // variables at runtime), or Sentry files the maps under a release no event
-// carries. MIKE_VERSION and GIT_SHA are the image build arguments.
+// carries.
 const release = releaseName(
     process.env.SENTRY_RELEASE ?? process.env.NEXT_PUBLIC_SENTRY_RELEASE,
-    process.env.MIKE_VERSION,
-    process.env.GIT_SHA,
+    identity.version,
+    identity.gitSha,
 );
 
 export default withSentryConfig(nextConfig, {

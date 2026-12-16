@@ -1,5 +1,7 @@
 import type { QuoteVerification } from "./types";
-import { normalizeWithMap } from "./tools/documentOps";
+import { sourceProviderFor } from "../../source-documents/sourceDocuments.service";
+import { quoteOccursVerbatim } from "./tools/externalSources";
+import { normalizeWithMap, type NormalizeOptions } from "./tools/documentOps";
 
 // Mirrors the frontend: cross-page quotes join two page segments with this
 // sentinel (see expandDocumentQuoteEntry in
@@ -29,12 +31,35 @@ type QuoteVerificationResult = QuoteVerification & {
   needs_correction: boolean;
 };
 
+// Tiers 2 and 3: whitespace + case, then also punctuation-tolerant.
+const CHEAP_TIERS: NormalizeOptions[] = [{}, { stripPunctuation: true }];
+// Tier 4: words hyphenated at a line end in the extracted text ("indem-",
+// newline, "nification"), quoted joined. Tried, and indexed, only after the
+// cheap tiers miss, and only for a source that has a line-end hyphen at all.
+const LINE_END_HYPHEN_TIERS: NormalizeOptions[] = [
+  { joinLineEndHyphens: "keep" },
+  { joinLineEndHyphens: "drop" },
+  { stripPunctuation: true, joinLineEndHyphens: "drop" },
+];
+const MAY_HAVE_LINE_END_HYPHEN = /[-\u2010\u2011\u00ad][^\S\n\r]*[\n\r]/;
+
+// Cached indexes are keyed by EVERY option: an index built with one join mode
+// served to another tier would match text that tier is meant to reject.
+const optionsKey = (opts: NormalizeOptions) =>
+  `${opts.stripPunctuation ? "strip" : "punct"}/${opts.joinLineEndHyphens ?? "nojoin"}`;
+
 type QuoteSource = {
   source: string;
-  normalized: Map<boolean, ReturnType<typeof normalizeWithMap>>;
+  normalized: Map<string, ReturnType<typeof normalizeWithMap>>;
   needles: Map<string, string>;
+  mayHaveLineEndHyphen?: boolean;
 };
 const prepareSource = (source: string): QuoteSource => ({ source, normalized: new Map(), needles: new Map() });
+
+function lineEndHyphenTiers(prepared: QuoteSource): NormalizeOptions[] {
+  prepared.mayHaveLineEndHyphen ??= MAY_HAVE_LINE_END_HYPHEN.test(prepared.source);
+  return prepared.mayHaveLineEndHyphen ? LINE_END_HYPHEN_TIERS : [];
+}
 
 /** Request-local reuse: text changes create a new index; nothing crosses users or turns. */
 export function createQuoteVerifier(source: string) {
@@ -85,6 +110,7 @@ function verifierCache() {
  *   1. exact substring
  *   2. whitespace + case normalized
  *   3. whitespace + case + punctuation normalized (tolerant/fuzzy)
+ *   4. as 2 and 3, with words hyphenated at a line end joined
  * Offsets index into the EXTRACTED source text, not the raw file bytes.
  */
 export function locateQuote(
@@ -100,12 +126,16 @@ export function locateQuote(
     return { start: exactIdx, end: exactIdx + quote.length, excerpt: quote };
   }
 
-  // Tier 2: whitespace + case. Tier 3: also punctuation-tolerant.
-  return (
-    locateNormalized(prepared, quote, false) ??
-    locateNormalized(prepared, quote, true)
-  );
+  for (const opts of [...CHEAP_TIERS, ...lineEndHyphenTiers(prepared)]) {
+    const location = locateNormalized(prepared, quote, opts);
+    if (location) return location;
+  }
+  return null;
 }
+
+const earliest = (locations: (QuoteLocation | null)[]) =>
+  locations.reduce<QuoteLocation | null>((first, candidate) =>
+    candidate && (!first || candidate.start < first.start) ? candidate : first, null);
 
 /** Locate a quote at or after `from`, preserving offsets into `source`. */
 function locateQuoteFrom(
@@ -116,15 +146,11 @@ function locateQuoteFrom(
   const { source } = prepared;
   if (from >= source.length) return null;
   const offset = Math.max(0, from);
-  const candidates: QuoteLocation[] = [];
   const exactIndex = source.indexOf(quote, offset);
-  if (exactIndex >= 0) candidates.push({ start: exactIndex, end: exactIndex + quote.length, excerpt: quote });
-  const normalized = locateNormalized(prepared, quote, false, offset);
-  if (normalized) candidates.push(normalized);
-  const punctuationTolerant = locateNormalized(prepared, quote, true, offset);
-  if (punctuationTolerant) candidates.push(punctuationTolerant);
-  return candidates.reduce<QuoteLocation | null>((earliest, candidate) =>
-    !earliest || candidate.start < earliest.start ? candidate : earliest, null);
+  const exact = exactIndex >= 0 ? { start: exactIndex, end: exactIndex + quote.length, excerpt: quote } : null;
+  const at = (opts: NormalizeOptions) => locateNormalized(prepared, quote, opts, offset);
+  // Line-end hyphen indexes are built only when no cheap tier matches.
+  return earliest([exact, ...CHEAP_TIERS.map(at)]) ?? earliest(lineEndHyphenTiers(prepared).map(at));
 }
 
 /**
@@ -169,19 +195,20 @@ function locateSegmentsInOrder(
 function locateNormalized(
   prepared: QuoteSource,
   quote: string,
-  stripPunctuation: boolean,
+  opts: NormalizeOptions,
   from = 0,
 ): QuoteLocation | null {
-  let normalized = prepared.normalized.get(stripPunctuation);
+  const tier = optionsKey(opts);
+  let normalized = prepared.normalized.get(tier);
   if (!normalized) {
-    normalized = normalizeWithMap(prepared.source, { stripPunctuation });
-    prepared.normalized.set(stripPunctuation, normalized);
+    normalized = normalizeWithMap(prepared.source, opts);
+    prepared.normalized.set(tier, normalized);
   }
   const { norm, origIdx } = normalized;
-  const key = `${stripPunctuation}:${quote}`;
+  const key = `${tier}:${quote}`;
   let needle = prepared.needles.get(key);
   if (needle === undefined) {
-    needle = normalizeWithMap(quote, { stripPunctuation }).norm.trim();
+    needle = normalizeWithMap(quote, opts).norm.trim();
     prepared.needles.set(key, needle);
   }
   if (!needle) return null;
@@ -298,17 +325,9 @@ export function verifyQuoteAgainstSource(
   };
 }
 
-type DocQuoteEntry = { page: number | string; quote: string };
-
 export type CaseOpinionSource = {
   opinion_id: number | null;
   text: string;
-};
-
-type CaseQuoteEntry = {
-  opinionId?: number | null;
-  opinion_id?: number | null;
-  quote: string;
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -317,40 +336,37 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function withVerifiedDocumentQuotes(
-  documentValue: unknown,
-  verifiedQuotes: { quote: string; verification: QuoteVerification }[],
-): Record<string, unknown> | undefined {
-  const document = record(documentValue);
-  if (!document) return undefined;
-  const documentQuotes = Array.isArray(document.quotes) ? document.quotes : [];
+/**
+ * The citation with its verified quote. The exact source text replaces a
+ * quote that drifted, so drifted text is never shown as the source's words.
+ * `document.quote` is the same quote as the panel shows it.
+ */
+function withVerifiedQuote(
+  citation: Record<string, unknown>,
+  modelQuote: string,
+  { needs_correction, ...verification }: QuoteVerificationResult,
+): Record<string, unknown> {
+  const quote =
+    needs_correction && verification.source_excerpt
+      ? verification.source_excerpt
+      : modelQuote;
+  const document = record(citation.document);
+  const documentQuote = record(document?.quote);
   return {
-    ...document,
-    quotes: documentQuotes.map((value, index) => {
-      const quote = record(value);
-      const verifiedQuote = verifiedQuotes[index];
-      return quote && verifiedQuote
-        ? {
-            ...quote,
-            quote: verifiedQuote.quote,
-            verification: verifiedQuote.verification,
-          }
-        : value;
-    }),
+    ...citation,
+    quote,
+    verification,
+    verified: verification.verified,
+    ...(documentQuote
+      ? { document: { ...document, quote: { ...documentQuote, quote, verification } } }
+      : {}),
   };
 }
 
-function caseQuoteOpinionId(quote: CaseQuoteEntry): number | null {
-  const value = quote.opinionId ?? quote.opinion_id;
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.floor(value)
-    : null;
-}
-
 /**
- * Match each case citation quote against the opinion text cached during the
- * CourtListener read. Quotes with an opinion ID are checked only against that
- * opinion; quotes without one are checked against the complete case text.
+ * Match a case citation's quote against the opinion text cached during the
+ * CourtListener read. A quote with an opinion ID is checked only against that
+ * opinion; one without is checked against the complete case text.
  */
 export async function verifyCaseCitationAnnotation(
   annotation: unknown,
@@ -366,53 +382,21 @@ export async function verifyCaseCitationAnnotation(
       : null;
   if (clusterId === null) return annotation;
 
-  const entries = Array.isArray(a.quotes)
-    ? a.quotes
-        .map((value) => record(value))
-        .filter(
-          (value): value is Record<string, unknown> & CaseQuoteEntry =>
-            !!value && typeof value.quote === "string" && !!value.quote,
-        )
-    : [];
-  if (!entries.length) return annotation;
+  if (typeof a.quote !== "string" || !a.quote) return annotation;
 
   const { opinions, completeCaseText } = await caseSources(clusterId);
-  const verifiedQuotes = entries.map((entry) => {
-    const opinionId = caseQuoteOpinionId(entry);
-    const source =
-      opinionId === null
-        ? completeCaseText
-        : (opinions.find((opinion) => opinion.opinion_id === opinionId)?.text ??
-          "");
-    const result = verifierFor(source)(entry.quote);
-    const { needs_correction, ...verification } = result;
-    const quote =
-      needs_correction && verification.source_excerpt
-        ? verification.source_excerpt
-        : entry.quote;
-    return { ...entry, quote, verification };
-  });
-
-  const verifiedDocument = withVerifiedDocumentQuotes(
-    a.document,
-    verifiedQuotes,
-  );
-
-  return {
-    ...a,
-    quotes: verifiedQuotes,
-    verified: verifiedQuotes.every((quote) => quote.verification.verified),
-    ...(verifiedDocument ? { document: verifiedDocument } : {}),
-  };
+  const source =
+    typeof a.opinion_id === "number"
+      ? (opinions.find((opinion) => opinion.opinion_id === a.opinion_id)?.text ?? "")
+      : completeCaseText;
+  return withVerifiedQuote(a, a.quote, verifierFor(source)(a.quote));
 }
 
 /**
  * Attach server-side verification to one document citation annotation.
  * Case-law annotations are handled separately by
  * `verifyCaseCitationAnnotation`. For document annotations, source text is
- * fetched once via `getSourceText(doc_id)` and each quote is located in it;
- * corrected quotes have the exact source excerpt swapped in so the UI never
- * shows drifted text.
+ * fetched via `getSourceText(doc_id)` and the quote is located in it.
  */
 export async function verifyDocumentCitationAnnotation(
   annotation: unknown,
@@ -425,12 +409,7 @@ export async function verifyDocumentCitationAnnotation(
   const docId = typeof a.doc_id === "string" ? a.doc_id : null;
   if (!docId) return annotation;
 
-  const entries: DocQuoteEntry[] = Array.isArray(a.quotes)
-    ? (a.quotes as DocQuoteEntry[])
-    : typeof a.quote === "string"
-      ? [{ page: (a.page as number | string) ?? 1, quote: a.quote }]
-      : [];
-  if (!entries.length) return annotation;
+  if (typeof a.quote !== "string" || !a.quote) return annotation;
 
   let source: string;
   try {
@@ -439,32 +418,18 @@ export async function verifyDocumentCitationAnnotation(
     source = "";
   }
 
-  const verifiedQuotes = entries.map((entry) => {
-    const result = verifierFor(source)(entry.quote);
-    const { needs_correction, ...verification } = result;
-    // Swap the exact source text into the displayed quote when it drifted,
-    // so a drifted quote is never surfaced as the source's words.
-    const quote =
-      needs_correction && verification.source_excerpt
-        ? verification.source_excerpt
-        : entry.quote;
-    return { ...entry, quote, verification };
-  });
-
-  const verified = verifiedQuotes.every((q) => q.verification.verified);
-
-  const verifiedDocument = withVerifiedDocumentQuotes(
-    a.document,
-    verifiedQuotes,
+  // A provider that verifies quotes exactly gets no fuzzy correction: a
+  // changed legal quotation must never be surfaced as the source's words.
+  const exact =
+    sourceProviderFor(String(record(a.document)?.document_id ?? ""))
+      ?.quoteVerification === "exact";
+  return withVerifiedQuote(
+    a,
+    a.quote,
+    exact
+      ? { verified: quoteOccursVerbatim(source, a.quote), needs_correction: false }
+      : verifierFor(source)(a.quote),
   );
-
-  return {
-    ...a,
-    quote: verifiedQuotes[0]?.quote ?? a.quote,
-    quotes: verifiedQuotes,
-    verified,
-    ...(verifiedDocument ? { document: verifiedDocument } : {}),
-  };
 }
 
 /**

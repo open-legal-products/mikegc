@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { chown } from "node:fs/promises";
 import { Document, Packer, Paragraph } from "docx";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
@@ -13,11 +14,20 @@ import {
   stopExtractionProcess,
 } from "../isolated";
 import { ExtractionParseError } from "../failure";
+import { extractionMemoryMb, extractionTimeoutMs } from "../limits";
 import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+vi.mock("../../convert", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../convert")>();
+  return { ...actual, sofficeJail: vi.fn(actual.sofficeJail), docxToPdf: vi.fn(actual.docxToPdf) };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, chown: vi.fn(actual.chown) };
 });
 
 beforeEach(() => {
@@ -107,7 +117,7 @@ describe("runIsolatedExtraction", () => {
       writeFileSync(soffice, "#!/nonexistent/interpreter\n");
       chmodSync(soffice, 0o755);
       vi.stubEnv("SOFFICE_BINARY_PATH", soffice);
-      const error = await runIsolatedExtraction("documentText", async () => Uint8Array.from(Buffer.from("legacy doc bytes")).buffer, { fileType: "doc" })
+      const error = await runIsolatedExtraction("documentText", async () => Uint8Array.from(Buffer.from("{\\rtf1 legacy doc bytes}")).buffer, { fileType: "doc" })
         .catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(ExtractionParseError);
@@ -115,6 +125,28 @@ describe("runIsolatedExtraction", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // On Linux the parser is launched through prlimit; a host without it got a
+  // bare spawn ENOENT that named neither the parser nor the missing launcher.
+  it("names a parser that could not be started, keeping it retryable with its errno", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementationOnce(((_command: string, args: string[], options: object) =>
+      actual.spawn(path.join(tmpdir(), "mike-missing-launcher", "prlimit"), args, options)) as unknown as typeof spawn);
+    const error = await runIsolatedExtraction("spreadsheet", async () => workbook()).catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(ExtractionParseError);
+    expect(diagnosticErrorTags(error)).toMatchObject({ error_kind: "extraction.parser_unavailable", failure_code: "ENOENT" });
+    await expect(runIsolatedExtraction("spreadsheet", async () => workbook())).resolves.toContain("Rent");
+  });
+
+  // An OOM-killer SIGKILL and a native crash looked identical without the signal.
+  it.skipIf(process.platform === "win32")("records the signal that killed the parser mid-parse", async () => {
+    const pending = runIsolatedExtraction("spreadsheet", async () => workbook()).catch((caught: unknown) => caught);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+    (vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess).kill("SIGKILL");
+    const error = await pending;
+    expect(error).not.toBeInstanceOf(ExtractionLimitError);
+    expect(diagnosticErrorTags(error)).toMatchObject({ error_kind: "extraction.process_exited", failure_code: "SIGKILL" });
   });
 
   it("keeps packaged Electron parser children in Node mode without inheriting credentials", async () => {
@@ -132,6 +164,66 @@ describe("runIsolatedExtraction", () => {
     } finally {
       if (original) Object.defineProperty(process.versions, "electron", original);
       else delete process.versions.electron;
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("starts the parser as EXTRACTION_USER_ID, owning only its scratch directory", async () => {
+    // Taking another user needs root: the real ownership change and user
+    // switch are checked in the backend image; here the parser
+    // starts as this user with the options the backend chose.
+    vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    vi.mocked(chown).mockResolvedValueOnce();
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementationOnce(((command: string, args: string[], { uid: _uid, gid: _gid, ...options }: object & { uid?: number; gid?: number }) =>
+      actual.spawn(command, args, options)) as unknown as typeof spawn);
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+    const options = vi.mocked(spawn).mock.calls.at(-1)?.[2];
+    expect(options).toMatchObject({ uid: 10001, gid: 10001 });
+    expect(options?.env?.HOME).toBe(options?.env?.TMPDIR);
+    expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, 10001, 10001);
+  });
+
+  it.skipIf(process.platform === "win32")("removes the scratch directory when the parser cannot be given it", async () => {
+    vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    vi.mocked(chown).mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).rejects.toThrow();
+    const scratch = String(vi.mocked(chown).mock.calls.at(-1)?.[0]);
+    expect(path.basename(scratch)).toMatch(/^mike-extraction-/);
+    expect(existsSync(scratch)).toBe(false);
+  });
+
+  it("starts the parser as the backend's own user when EXTRACTION_USER_ID is not set", async () => {
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+    expect(vi.mocked(spawn).mock.calls.at(-1)?.[2]).not.toHaveProperty("uid");
+  });
+
+  // The parser's user cannot confine LibreOffice, so where there is a jail the
+  // backend converts a legacy file and the parser only reads the PDF.
+  it("converts a legacy file in the backend when LibreOffice has a jail", async () => {
+    const convert = await import("../../convert.js");
+    vi.mocked(convert.sofficeJail).mockResolvedValue("/jail");
+    vi.mocked(convert.docxToPdf).mockImplementation(async () => Buffer.from(onePagePdf()));
+    try {
+      const legacy = async () => Uint8Array.from(Buffer.from("legacy bytes")).buffer;
+      await expect(runIsolatedExtraction("legacyOfficeText", legacy)).resolves.toContain("24CV-1234");
+      await expect(runIsolatedExtraction("documentText", legacy, { fileType: "ppt" })).resolves.toMatchObject({ text: expect.stringContaining("24CV-1234") });
+      await expect(runIsolatedExtraction("documentMarkdown", legacy, { fileType: "doc" })).resolves.toContain("24CV-1234");
+      expect(convert.docxToPdf).toHaveBeenCalledTimes(3);
+      // Under the parser's own deadline and memory limit, not the upload's.
+      expect(vi.mocked(convert.docxToPdf).mock.calls[0][1]).toEqual({ timeoutMs: extractionTimeoutMs(), memoryMb: extractionMemoryMb() });
+      // A file the parser reads itself is not converted.
+      await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+      expect(convert.docxToPdf).toHaveBeenCalledTimes(3);
+
+      vi.mocked(convert.docxToPdf).mockRejectedValueOnce(new convert.ConversionError("conversion.timeout", "timed out"));
+      await expect(runIsolatedExtraction("legacyOfficeText", legacy)).rejects.toBeInstanceOf(ExtractionLimitError);
+      vi.mocked(convert.docxToPdf).mockRejectedValueOnce(new convert.ConversionError("conversion.failed", "failed"));
+      const failure = await runIsolatedExtraction("legacyOfficeText", legacy).catch((error: unknown) => error);
+      expect(diagnosticErrorTags(failure)).toMatchObject({ error_kind: "conversion.failed" });
+    } finally {
+      const actual = await vi.importActual<typeof import("../../convert")>("../../convert");
+      vi.mocked(convert.sofficeJail).mockImplementation(actual.sofficeJail);
+      vi.mocked(convert.docxToPdf).mockImplementation(actual.docxToPdf);
     }
   });
 

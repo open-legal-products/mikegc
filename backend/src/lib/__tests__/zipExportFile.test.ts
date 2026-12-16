@@ -3,7 +3,10 @@ import { access, readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import JSZip from "jszip";
 const read = vi.hoisted(() => vi.fn());
-vi.mock("../storage", () => ({ createFileReadStream: read }));
+vi.mock("../storage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../storage")>()),
+  createFileReadStream: read,
+}));
 import { buildZipExportFile } from "../zipExportFile";
 afterEach(() => vi.resetAllMocks());
 it("bounds actual streamed bytes and releases its slot after failure", async () => {

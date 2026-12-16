@@ -4,9 +4,9 @@
 // reviews both write through here, so version creation stays in this module.
 
 import crypto from "node:crypto";
-import type { EditAnnotation } from "@mike/contracts";
+import type { DocEditReplay, EditAnnotation } from "@mike/contracts";
 import { can, ensureDocAccess } from "../../lib/access";
-import { applyTrackedEdits, type EditInput } from "../../lib/docxTrackedChanges";
+import { applyDocxEdits, type DocxEdit } from "../../lib/docxEditEngine";
 import { contentSha256, loadActiveVersion } from "../../lib/documentVersions";
 import { buildDownloadUrl } from "../../lib/downloadTokens";
 import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
@@ -45,7 +45,7 @@ export async function applyTrackedEditsToDocument(params: {
    * organization access count, which fails closed.
    */
   userEmail?: string | null;
-  edits: EditInput[];
+  edits: DocxEdit[];
   db: Db;
   /** A long-running review must not apply suggestions to a newer document. */
   expectedVersion?: { id: string; storagePath: string };
@@ -61,12 +61,18 @@ export async function applyTrackedEditsToDocument(params: {
     versionNumber: number;
     storagePath: string;
   };
+  /**
+   * The assistant turn's signal. Checked once the edit is computed and before
+   * anything is written: a turn stopped while the source was downloading
+   * publishes no new version.
+   */
+  signal?: AbortSignal;
 }): Promise<TrackedEditsResult> {
   const { documentId, userId, userEmail, edits, db, reuseVersion } = params;
 
   const { data: doc } = await db
     .from("documents")
-    .select("id, user_id, project_id, org_id, workflow_id, library_kind")
+    .select("id, user_id, project_id, org_id, skill_id, library_kind")
     .eq("id", documentId)
     .single();
   if (!doc) return { ok: false, error: "Document not found." };
@@ -83,7 +89,7 @@ export async function applyTrackedEditsToDocument(params: {
       user_id: string | null;
       project_id: string | null;
       org_id?: string | null;
-      workflow_id?: string | null;
+      skill_id?: string | null;
     },
     userId,
     userEmail,
@@ -117,6 +123,7 @@ export async function applyTrackedEditsToDocument(params: {
     db,
     expectedVersion: params.expectedVersion,
     reuseVersion,
+    signal: params.signal,
   });
 }
 
@@ -129,6 +136,11 @@ export type TrackedEditsResult =
       download_url: string;
       annotations: EditAnnotation[];
       errors: { index: number; reason: string }[];
+      /**
+       * The same change as steps an open editor can run, or null when the
+       * edit could not be expressed that way.
+       */
+      replay: DocEditReplay | null;
     }
   | { ok: false; error: string };
 
@@ -143,7 +155,7 @@ export async function writeTrackedEdits(params: {
   intake?: { orgId: string; requestId: string; requestVersion: number };
   storageOwner: string;
   author: string | (() => Promise<string>);
-  edits: EditInput[];
+  edits: DocxEdit[];
   db: Db;
   expectedVersion?: { id: string; storagePath: string };
   reuseVersion?: {
@@ -151,6 +163,8 @@ export async function writeTrackedEdits(params: {
     versionNumber: number;
     storagePath: string;
   };
+  /** Checked before anything is written (see applyTrackedEditsToDocument). */
+  signal?: AbortSignal;
 }): Promise<TrackedEditsResult> {
   const { documentId, storageOwner, edits, db, reuseVersion } = params;
   const activeVersion = await loadActiveVersion(documentId, db);
@@ -179,7 +193,8 @@ export async function writeTrackedEdits(params: {
     bytes: editedBytes,
     changes,
     errors,
-  } = await applyTrackedEdits(current.bytes, edits, { author });
+    replay: steps,
+  } = await applyDocxEdits(current.bytes, edits, { author });
 
   if (changes.length === 0) {
     return {
@@ -194,6 +209,10 @@ export async function writeTrackedEdits(params: {
     editedBytes.byteOffset,
     editedBytes.byteOffset + editedBytes.byteLength,
   ) as ArrayBuffer;
+
+  if (params.signal?.aborted) {
+    return { ok: false, error: "The turn was stopped before the edit was saved." };
+  }
 
   let versionRowId: string;
   let newPath: string;
@@ -344,6 +363,11 @@ export async function writeTrackedEdits(params: {
         context_after: r.context_after ?? "",
         reason: src?.reason,
         status: "pending",
+        // A substitution keeps the shape stored events have always had.
+        ...(src && src.op !== "replace" ? { op: src.op } : {}),
+        ...(src && src.wIds.length ? { w_ids: src.wIds } : {}),
+        ...(src?.targetText !== undefined ? { target_text: src.targetText } : {}),
+        ...(src?.font ? { font: src.font } : {}),
       };
     },
   );
@@ -361,5 +385,12 @@ export async function writeTrackedEdits(params: {
     download_url: permalink,
     annotations,
     errors,
+    replay: steps && {
+      base_sha256: contentSha256(current.bytes),
+      result_sha256: contentSha256(editedBytes),
+      author: steps.author,
+      text_digest: steps.textDigest,
+      steps: steps.steps,
+    },
   };
 }

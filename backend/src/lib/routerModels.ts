@@ -3,6 +3,8 @@ import { ProviderConfigurationError } from "./llm/providerErrors";
 import type { Db } from "./supabase";
 import { ACCOUNT_MODEL_LABELS, resolveModel } from "./llm/models";
 import { getConfiguredModel } from "./llm/registry";
+import { log, tpl } from "./log";
+import { isProviderOffered, notOfferedOnDesktopMessage } from "./desktop";
 
 export type RouterSlug =
     | "openrouter"
@@ -77,7 +79,8 @@ const ROUTER_LABELS: Record<RouterSlug, string> = {
  * additionally requires a router model to be in the saved selection that
  * governs the key it would run on: the organization's, when the work belongs
  * to one that holds this router's key (`orgId`), and otherwise the
- * requesting user's.
+ * requesting user's. A router this backend does not offer (see
+ * isProviderOffered) is outside every selection.
  *
  * `onOutsideSelection` picks what "not in the selection" means to the caller:
  * - "throw" (the request path): the user named this model in THIS request, so
@@ -98,6 +101,14 @@ export async function resolveRequestedModel(
     const resolved = resolveModel(requested, fallback);
     const router = routerForModelId(resolved);
     if (!router) return resolved;
+    if (!isProviderOffered(router)) {
+        if (onOutsideSelection === "throw") {
+            throw new ProviderConfigurationError(
+                notOfferedOnDesktopMessage(ROUTER_LABELS[router]),
+            );
+        }
+        return fallback;
+    }
     const fromOrganization =
         !!orgId && (await orgRouterKeyOwners(userId, orgId, db)).has(router);
     const selection = fromOrganization
@@ -110,11 +121,10 @@ export async function resolveRequestedModel(
         throw new ProviderConfigurationError(
             fromOrganization
                 ? `Model ${resolved} is not in your organization's saved ${ROUTER_LABELS[router]} models — an organization admin can add it in Organization Settings.`
-                : `Model ${resolved} is not in your saved ${ROUTER_LABELS[router]} models — open ${ROUTER_LABELS[router]} in Settings → Bring Your Own Keys and add it under Model Selections.`,
+                : `Model ${resolved} is not in your saved ${ROUTER_LABELS[router]} models — open ${ROUTER_LABELS[router]} in Settings → API Keys and add it under Model Selections.`,
         );
     }
-    console.warn(
-        `[router-models] user ${userId} requested ${router} model "${resolved}" outside their saved selection; using ${fallback}`,
+    log.warn(tpl`[router-models] user ${userId} requested ${router} model "${resolved}" outside their saved selection; using ${fallback}`,
     );
     return fallback;
 }

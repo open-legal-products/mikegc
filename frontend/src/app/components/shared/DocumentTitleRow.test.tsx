@@ -9,7 +9,6 @@ const document = {
     title: "Agreement.docx",
     type: "docx",
     metadata: [],
-    quotes: [],
 } as unknown as PanelDocument;
 
 function state(overrides: Partial<DocxSaveState>): DocxSaveState {
@@ -21,7 +20,6 @@ function view(saveState: DocxSaveState) {
         <DocumentTitleRow
             document={document}
             isReloading={false}
-            compactActions
             saveState={saveState}
         />
     );

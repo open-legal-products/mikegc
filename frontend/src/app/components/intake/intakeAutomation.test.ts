@@ -293,7 +293,7 @@ describe("intakeDraftAfterSave", () => {
 });
 
 describe("rule preprocessing", () => {
-  it("sends preprocessing with each rule, its workflow or playbook by kind and id", () => {
+  it("sends preprocessing with each rule, its skill or playbook by kind and id", () => {
     const draft = {
       ...intakeAutomationDraft(saved),
       rules: [
@@ -321,7 +321,7 @@ describe("rule preprocessing", () => {
     });
   });
 
-  it("treats a rule as unchanged when only its workflow's name differs", () => {
+  it("treats a rule as unchanged when only its skill's name differs", () => {
     const named = {
       ...saved,
       rules: [
@@ -330,7 +330,7 @@ describe("rule preprocessing", () => {
           assignee_id: "a",
           preprocess: true,
           preprocess_with: {
-            kind: "workflow" as const,
+            kind: "skill" as const,
             id: "wf-1",
             name: "NDA first pass",
           },
@@ -340,7 +340,7 @@ describe("rule preprocessing", () => {
     const draft = intakeAutomationDraft(named);
     draft.rules[0] = {
       ...draft.rules[0],
-      preprocessWith: { kind: "workflow", id: "wf-1", name: null },
+      preprocessWith: { kind: "skill", id: "wf-1", name: null },
     };
     expect(intakeAutomationChanges(named, draft)).toEqual({});
     // Once saved, the rule shows the name the server gives it.
@@ -350,13 +350,13 @@ describe("rule preprocessing", () => {
           condition: "NDAs",
           assignee_id: "a",
           preprocess: true,
-          preprocess_with: { kind: "workflow" as const, id: "wf-1" },
+          preprocess_with: { kind: "skill" as const, id: "wf-1" },
         },
       ],
     };
     expect(
       intakeDraftAfterSave(draft, sent, named).rules[0]?.preprocessWith,
-    ).toEqual({ kind: "workflow", id: "wf-1", name: "NDA first pass" });
+    ).toEqual({ kind: "skill", id: "wf-1", name: "NDA first pass" });
   });
 });
 

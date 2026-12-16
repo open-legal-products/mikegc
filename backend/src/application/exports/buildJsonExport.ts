@@ -1,7 +1,7 @@
 import { loadMemoryExport } from "../../lib/memory/export";
 import {
     checkProjectAccess,
-    checkWorkflowAccess,
+    checkSkillAccess,
     createDocumentAccessChecker,
     createSharedRowAccessChecker,
     type OrgRole,
@@ -99,7 +99,7 @@ type ExportResourceRow = Row & {
     user_id: string | null;
     project_id: string | null;
     org_id?: string | null;
-    workflow_id?: string | null;
+    skill_id?: string | null;
     archived_at?: string | null;
 };
 
@@ -155,15 +155,29 @@ async function loadUserChats(
     return { chats, messages };
 }
 
-async function loadUserWordChats(db: Db, userId: string) {
-    const documents = await selectAll(db, "word_documents", {
-        filter: (query) => query.eq("user_id", userId),
-        order: ["created_at"],
-    });
+async function loadUserWordChats(
+    db: Db,
+    userId: string,
+    orgId: ExportWorkspace,
+) {
+    // A Word chat is private to its author and carries its workspace, like a
+    // chat started on its own. The document rows are the author's, and one
+    // document can hold chats in several workspaces, so an organization's
+    // export lists only those its chats are in.
     const chats = await selectAll(db, "word_chats", {
+        filter: (query) => inWorkspace(query.eq("user_id", userId), orgId),
+        order: ["created_at"],
+    });
+    const allDocuments = await selectAll(db, "word_documents", {
         filter: (query) => query.eq("user_id", userId),
         order: ["created_at"],
     });
+    const chatDocumentIds = new Set(idsFrom(chats, "word_document_id"));
+    const documents = orgId
+        ? allDocuments.filter((document) =>
+              chatDocumentIds.has(String(document.id)),
+          )
+        : allDocuments;
     const messages = await selectByIds(
         db,
         "word_chat_messages",
@@ -325,10 +339,7 @@ export async function buildUserChatsExport(
 ) {
     const [assistant, wordAddin, tabular] = await Promise.all([
         loadUserChats(db, userId, userEmail, orgId),
-        // The Word add-in works in Personal only.
-        orgId
-            ? Promise.resolve({ documents: [], chats: [], messages: [] })
-            : loadUserWordChats(db, userId),
+        loadUserWordChats(db, userId, orgId),
         loadUserTabularChats(db, userId, userEmail, orgId),
     ]);
 
@@ -398,13 +409,13 @@ export async function buildUserAccountExport(
         routerModels,
         projects,
         standaloneDocuments,
-        workflows,
-        defaultWorkflowInstallations,
+        skills,
+        defaultSkillInstallations,
         quickActions,
-        workflowOpenSourceSubmissions,
-        hiddenWorkflows,
-        workflowSharesByUser,
-        workflowSharesWithUser,
+        skillOpenSourceSubmissions,
+        hiddenSkills,
+        skillSharesByUser,
+        skillSharesWithUser,
         assistantChats,
         tabularChats,
         tabularReviews,
@@ -439,17 +450,17 @@ export async function buildUserAccountExport(
                 inWorkspace(query.eq("user_id", userId).is("project_id", null), orgId),
             order: ["created_at"],
         }),
-        selectAll(db, "workflows", {
+        selectAll(db, "skills", {
             filter: (query) => inWorkspace(query.eq("user_id", userId), orgId),
             order: ["created_at"],
         }).then((rows) =>
             readableRows(rows, (row) =>
-                checkWorkflowAccess(row.id, userId, userEmail, db),
+                checkSkillAccess(row.id, userId, userEmail, db),
             ),
         ),
         personalOnly(
             () =>
-                selectAll(db, "default_workflow_installations", {
+                selectAll(db, "default_skill_installations", {
                     filter: (query) => query.eq("user_id", userId),
                     order: ["installed_at"],
                 }),
@@ -465,7 +476,7 @@ export async function buildUserAccountExport(
         ),
         personalOnly(
             () =>
-                selectAll(db, "workflow_open_source_submissions", {
+                selectAll(db, "skill_open_source_submissions", {
                     filter: (query) => query.eq("submitted_by_user_id", userId),
                     order: ["submitted_at"],
                 }),
@@ -473,21 +484,21 @@ export async function buildUserAccountExport(
         ),
         personalOnly(
             () =>
-                selectAll(db, "hidden_workflows", {
+                selectAll(db, "hidden_skills", {
                     filter: (query) => query.eq("user_id", userId),
                     order: ["created_at"],
                 }),
             [],
         ),
-        // Narrowed to the exported workflows below.
-        selectAll(db, "workflow_shares", {
+        // Narrowed to the exported skills below.
+        selectAll(db, "skill_shares", {
             filter: (query) => query.eq("shared_by_user_id", userId),
             order: ["created_at"],
         }),
         userEmail
             ? personalOnly(
                   () =>
-                      selectAll(db, "workflow_shares", {
+                      selectAll(db, "skill_shares", {
                           filter: (query) => query.eq("shared_with_email", userEmail),
                           order: ["created_at"],
                       }),
@@ -576,7 +587,7 @@ export async function buildUserAccountExport(
         orgMemberships,
         orgId,
     );
-    const exportedWorkflowIds = new Set(idsFrom(workflows));
+    const exportedSkillIds = new Set(idsFrom(skills));
 
     const projectIds = idsFrom(projects);
     const projectDocuments = await selectByIds(
@@ -612,23 +623,23 @@ export async function buildUserAccountExport(
                   organizations,
                   org_members: orgMemberships,
                   org_invitations: orgInvitations,
-                  default_workflow_installations: defaultWorkflowInstallations,
+                  default_skill_installations: defaultSkillInstallations,
                   quick_actions: quickActions,
-                  workflow_open_source_submissions:
-                      workflowOpenSourceSubmissions,
-                  hidden_workflows: hiddenWorkflows,
-                  workflow_shares_with_user: workflowSharesWithUser,
+                  skill_open_source_submissions:
+                      skillOpenSourceSubmissions,
+                  hidden_skills: hiddenSkills,
+                  skill_shares_with_user: skillSharesWithUser,
               }),
         projects,
         project_subfolders: folders,
         documents,
         document_versions: versions,
         document_edits: edits,
-        workflows,
-        workflow_shares_by_user: workflowSharesByUser.filter(
+        skills,
+        skill_shares_by_user: skillSharesByUser.filter(
             (row) =>
-                typeof row.workflow_id === "string" &&
-                exportedWorkflowIds.has(row.workflow_id),
+                typeof row.skill_id === "string" &&
+                exportedSkillIds.has(row.skill_id),
         ),
         chats: assistantChats,
         tabular_reviews: tabularReviews,

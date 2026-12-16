@@ -168,7 +168,7 @@ describe("notifyError", () => {
         expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
         const support = screen.getByRole("link", { name: "Contact support" });
         expect(support.getAttribute("href")).toMatch(
-            /^mailto:will@mikeoss\.com\?/,
+            /^mailto:support@mikeoss\.com\?/,
         );
         expect(decodeURIComponent(support.getAttribute("href") ?? "")).toContain(
             "Request ID: req-9",
@@ -213,7 +213,7 @@ describe("notifyError", () => {
                         .getByRole("link", { name: "Contact support" })
                         .getAttribute("href") ?? "",
                 );
-                expect(href.startsWith("mailto:will@mikeoss.com?")).toBe(true);
+                expect(href.startsWith("mailto:support@mikeoss.com?")).toBe(true);
                 expect(href).toContain("Request ID: req-9");
                 expect(href).toContain("Error code: internal_error");
                 expect(href).toContain("HTTP status: 500");
@@ -431,11 +431,11 @@ describe("what notifyError reports to Sentry", () => {
     it("reports a throw it could not classify", () => {
         const bug = new Error("cannot read properties of undefined");
         act(() => {
-            notifyError(bug, { action: "open the workflow" });
+            notifyError(bug, { action: "open the skill" });
         });
         expect(reported.reportError).toHaveBeenCalledTimes(1);
         expect(reported.reportError).toHaveBeenCalledWith(bug, {
-            tags: { component: "notify", action: "open the workflow" },
+            tags: { component: "notify", action: "open the skill" },
         });
     });
 

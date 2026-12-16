@@ -21,7 +21,7 @@ import {
     buildMessages,
     buildUserPersonalisationPrompt,
     buildOrganizationPrompt,
-    buildWorkflowStore,
+    buildSkillStore,
     attachPriorReasoning,
     enrichWithPriorEvents,
     loadUserMessageSentTimes,
@@ -45,7 +45,7 @@ import {
 import { hasDirectContentGrants } from "../../lib/contentAccess";
 import {
     DOCUMENT_WORKSPACE_MISMATCH_CODE,
-    DOCUMENT_WORKSPACE_MISMATCH_DETAIL,
+    CHAT_ATTACHMENT_WORKSPACE_MISMATCH_DETAIL,
     findNewAttachmentsOutsideWorkspace,
 } from "../../lib/documentWorkspace";
 import { can, type ProjectRole } from "../../lib/permissions";
@@ -53,6 +53,7 @@ import {
     resolveEffectiveReasoningLevel,
 } from "../../lib/modelSelection";
 import { replaysReasoning } from "../../lib/llm/registry";
+import { disownsReplayedToolRecord } from "../../lib/llm/models";
 import {
     beginMemoryConversationTurn,
     releaseMemoryConversationTurn,
@@ -63,6 +64,7 @@ import {
 // this reaches chat via `chat.service` and re-exports the function by name —
 // the route imports everything it needs from its own service.
 import { updateChatTitle, type ChatWriteResult } from "../chat/chat.service";
+import { log } from "../../lib/log";
 
 export { updateChatTitle };
 export type { ChatWriteResult };
@@ -132,7 +134,7 @@ export type PreparedProjectChatStream = {
     docIndex: Awaited<ReturnType<typeof buildProjectDocContext>>["docIndex"];
     docStore: Awaited<ReturnType<typeof buildProjectDocContext>>["docStore"];
     apiMessages: ReturnType<typeof buildMessages>;
-    workflowStore: Awaited<ReturnType<typeof buildWorkflowStore>>;
+    skillStore: Awaited<ReturnType<typeof buildSkillStore>>;
     legalResearchUs: boolean;
     webSearch: WebSearchPlan | null;
     apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
@@ -317,7 +319,7 @@ export async function prepareProjectChatStream(
                 ok: false,
                 status: 400,
                 code: DOCUMENT_WORKSPACE_MISMATCH_CODE,
-                detail: DOCUMENT_WORKSPACE_MISMATCH_DETAIL,
+                detail: CHAT_ATTACHMENT_WORKSPACE_MISMATCH_DETAIL,
             };
     } catch (error) {
         return { ok: false, internal: true, error };
@@ -388,6 +390,7 @@ export async function prepareProjectChatStream(
             chatId,
             args.askInputsResponse,
             userId,
+            lastUser?.files,
         );
         if (appendResult === "forbidden") {
             return {
@@ -436,7 +439,7 @@ export async function prepareProjectChatStream(
                 role: "user",
                 content: lastUser.content,
                 files: lastUser.files ?? null,
-                workflow: lastUser.workflow ?? null,
+                skill: lastUser.skill ?? null,
                 author_user_id: userId,
             });
         if (userMessageError) {
@@ -456,7 +459,7 @@ export async function prepareProjectChatStream(
         });
     }
 
-    // From here on a throw (document context, workflow store) would strand
+    // From here on a throw (document context, skill store) would strand
     // the conversation turn opened above: the route's finally block only runs
     // once this function has returned it. Release on the way out instead.
     try {
@@ -504,6 +507,7 @@ export async function prepareProjectChatStream(
             ? await attachPriorReasoning(messages, chatId, db)
             : messages;
         const timeZone = resolveRequestTimeZone(args.requestedTimeZone);
+        const recordForUser = disownsReplayedToolRecord(selectedModel);
         const enrichedMessages = await enrichWithPriorEvents(
             historyMessages,
             chatId,
@@ -512,6 +516,7 @@ export async function prepareProjectChatStream(
             nonce,
             "chat_messages",
             timeZone,
+            recordForUser,
         );
         const messagesForLLM: ChatMessage[] = displayed_doc
             ? enrichedMessages.map((m, i) => {
@@ -582,9 +587,10 @@ export async function prepareProjectChatStream(
             nonce,
             "append",
             { timeZone, now: new Date(), userSentAt },
+            recordForUser,
         );
 
-        const workflowStore = await buildWorkflowStore(userId, userEmail, db, projectAccess.project.org_id ?? null);
+        const skillStore = await buildSkillStore(userId, userEmail, db, projectAccess.project.org_id ?? null);
 
         return {
             ok: true,
@@ -600,7 +606,7 @@ export async function prepareProjectChatStream(
                 docIndex,
                 docStore,
                 apiMessages,
-                workflowStore,
+                skillStore,
                 legalResearchUs,
                 webSearch: webSearchPlanFor(
                     modelSettings.web_search,
@@ -629,7 +635,7 @@ export async function prepareProjectChatStream(
                     turn: memoryTurn,
                 });
             } catch {
-                console.warn("[memory] project chat activity release failed", {
+                log.warn("memory", "project chat activity release failed", {
                     chatId,
                 });
             }

@@ -163,7 +163,7 @@ describe("resolveRequestedModel outside-selection behaviour", () => {
                 "throw",
             ),
         ).rejects.toThrow(
-            "Model vercel/pricy/frontier is not in your saved Vercel AI Gateway models — open Vercel AI Gateway in Settings → Bring Your Own Keys and add it under Model Selections.",
+            "Model vercel/pricy/frontier is not in your saved Vercel AI Gateway models — open Vercel AI Gateway in Settings → API Keys and add it under Model Selections.",
         );
     });
 
@@ -180,6 +180,48 @@ describe("resolveRequestedModel outside-selection behaviour", () => {
         ).resolves.toBe("gemini-3-flash-preview");
         expect(warn).toHaveBeenCalled();
         warn.mockRestore();
+    });
+
+    describe("on the desktop", () => {
+        beforeEach(() => vi.stubEnv("MIKE_DESKTOP_BACKEND", "1"));
+        afterEach(() => vi.unstubAllEnvs());
+
+        it("refuses a saved Vercel AI Gateway model as not available, before any lookup", async () => {
+            const saved = db([{ model_id: "openai/gpt-5.4" }]);
+
+            await expect(
+                resolveRequestedModel(
+                    "vercel/openai/gpt-5.4",
+                    "",
+                    "user-1",
+                    saved as never,
+                    "throw",
+                ),
+            ).rejects.toThrow(
+                "Vercel AI Gateway models are not available in the desktop app. Select another model.",
+            );
+            await expect(
+                resolveRequestedModel(
+                    "vercel/openai/gpt-5.4",
+                    "gemini-3-flash-preview",
+                    "user-1",
+                    saved as never,
+                ),
+            ).resolves.toBe("gemini-3-flash-preview");
+            expect(saved.from).not.toHaveBeenCalled();
+        });
+
+        it("still offers every other router's saved models", async () => {
+            await expect(
+                resolveRequestedModel(
+                    "openrouter/openai/gpt-5.4",
+                    "",
+                    "user-1",
+                    db([{ model_id: "openai/gpt-5.4" }]) as never,
+                    "throw",
+                ),
+            ).resolves.toBe("openrouter/openai/gpt-5.4");
+        });
     });
 });
 

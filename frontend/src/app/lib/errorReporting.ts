@@ -14,6 +14,8 @@ import {
     type Operation,
     MIKE_SENTRY_DSN,
     createEventScrubber,
+    firstCommit,
+    firstVersion,
     sentryEnvironment,
     installKind,
     normalizeApiPath,
@@ -131,6 +133,58 @@ export function reportApiFailure(failure: {
         return failure.error instanceof Error
             ? Sentry.captureException(failure.error)
             : Sentry.captureMessage(`API ${failure.status} on ${method} ${route}`, "error");
+    });
+}
+
+/**
+ * A limit of whatever sits in front of the API (a reverse proxy, or the host
+ * running the web app's /api gateway) seen from the browser. Neither kind is
+ * visible anywhere else: a request the proxy refuses never reaches the
+ * gateway or the backend, and a response it cuts off ends like a finished
+ * one. Reported at warning level, because the cause is the deployment's
+ * configuration rather than a fault in the code. The privacy boundary groups
+ * by component, stage and route, so an oversized request is one issue per
+ * route (which says what to shrink) and a cut-off stream is one issue.
+ *
+ * - `payload-too-large`: a 413 that carries none of the backend's own codes,
+ *   so the body was refused before the backend saw it (for example a
+ *   serverless function's request-size cap).
+ * - `stream-incomplete`: an assistant stream that ended without its `[DONE]`
+ *   marker (for example a function time limit closing a long reply).
+ */
+class GatewayPayloadTooLargeError extends Error {
+    override name = "GatewayPayloadTooLargeError";
+    constructor() {
+        super("A request was refused as too large before it reached the API.");
+    }
+}
+
+class AssistantStreamIncompleteError extends Error {
+    override name = "AssistantStreamIncompleteError";
+    constructor() {
+        super("An assistant stream ended before the turn finished.");
+    }
+}
+
+export function reportGatewayLimit(
+    kind: "payload-too-large" | "stream-incomplete",
+    details: { path?: string; method?: string; status?: number; requestId?: string | null } = {},
+): string | null {
+    if (!Sentry.isEnabled()) return null;
+    const error =
+        kind === "payload-too-large"
+            ? new GatewayPayloadTooLargeError()
+            : new AssistantStreamIncompleteError();
+    return reportError(error, {
+        level: "warning",
+        tags: {
+            component: "gateway-limit",
+            stage: kind,
+            http_status: details.status,
+            http_method: details.method,
+            http_route: details.path ? normalizeApiPath(details.path) : undefined,
+            request_id: details.requestId,
+        },
     });
 }
 
@@ -479,7 +533,13 @@ export function serverSentryOptions(
         enabled: dsn.length > 0,
         environment: sentryEnvironment(env.SENTRY_ENVIRONMENT, env.NODE_ENV === "development"),
         integrations: [privacyBoundaryIntegration({ acceptEvent: eventBudget(eventBudgetLimits(env.SENTRY_MAX_REPEAT_EVENTS_PER_DAY, dsn, Object.values(MIKE_SENTRY_DSN))) })],
-        release: releaseName(env.SENTRY_RELEASE, env.MIKE_VERSION, env.GIT_SHA),
+        // Runtime MIKE_VERSION and GIT_SHA win over the identity next.config.ts
+        // stamped into the build (the literal references are inlined).
+        release: releaseName(
+            env.SENTRY_RELEASE,
+            firstVersion(env.MIKE_VERSION, process.env.NEXT_PUBLIC_MIKE_VERSION),
+            firstCommit(env.GIT_SHA, process.env.NEXT_PUBLIC_GIT_SHA),
+        ),
         tracesSampleRate: parseSampleRate(env.SENTRY_TRACES_SAMPLE_RATE, 0),
         dataCollection: {
             userInfo: false,

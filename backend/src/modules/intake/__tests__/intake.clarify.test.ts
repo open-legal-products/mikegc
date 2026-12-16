@@ -74,7 +74,11 @@ describe("MikeGC's questions to the requester", () => {
 });
 
 describe("the readiness check's prompt", () => {
-  const model = { model: "claude-sonnet-5-5", apiKeys: undefined };
+  const model = {
+    model: "claude-sonnet-5-5",
+    apiKeys: undefined,
+    usage: { userId: "00000000-0000-4000-8000-000000000002", orgId: "00000000-0000-4000-8000-000000000001" },
+  };
   it("reads a playbook's purpose and rules, required first, without its positions", () => {
     const { system, user } = buildReadinessPrompt({
       model,
@@ -83,7 +87,7 @@ describe("the readiness check's prompt", () => {
       documents: [{ name: "nda.docx", text: "a".repeat(25_000) }],
       unread: ["scan.pdf"],
       condition: "The request is about an NDA",
-      workflow: null,
+      skill: null,
       playbook: {
         name: "NDA playbook",
         description: "Mutual NDAs",
@@ -120,14 +124,14 @@ describe("the readiness check's prompt", () => {
       documents: [],
       unread: [],
       condition: null,
-      workflow: null,
+      skill: null,
       playbook: null,
     });
     expect(user.length).toBeLessThan(40_000);
     expect(user).toContain("--- Thread ---\n[Earlier messages left out.]");
     expect(user).toContain("The signing entity is Acme Ltd.");
   });
-  it("reads a workflow's instructions", () => {
+  it("reads a skill's instructions", () => {
     const { user } = buildReadinessPrompt({
       model,
       request: { subject: "Q", description: "D" },
@@ -135,10 +139,10 @@ describe("the readiness check's prompt", () => {
       documents: [],
       unread: [],
       condition: null,
-      workflow: { name: "Lease review", instructions: "Needs the lease and the landlord's name." },
+      skill: { name: "Lease review", instructions: "Needs the lease and the landlord's name." },
       playbook: null,
     });
-    expect(user).toContain("WORKFLOW: Lease review\nNeeds the lease and the landlord's name.");
+    expect(user).toContain("SKILL: Lease review\nNeeds the lease and the landlord's name.");
     expect(user).toContain("(The request has no readable documents.)");
   });
 });

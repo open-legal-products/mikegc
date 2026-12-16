@@ -13,15 +13,57 @@ import { wipeMemoryFiles } from "../../lib/memory/files";
 import { listPersonalOrgIds } from "../../lib/personalOrgs";
 import { deleteOrgContent } from "../organizations/purgeContent";
 import { throwIfError } from "../../lib/serviceData";
-import { uniqueIds } from "../../lib/batchedQuery";
+import {
+    ID_FILTER_BATCH_SIZE,
+    queryFailureCause,
+    selectAllByKey,
+    uniqueIds,
+} from "../../lib/batchedQuery";
 
-const DELETE_BATCH_SIZE = 500;
+// Every `.in()` id list travels in the request URL, for reads, updates and
+// deletes alike. 500 UUIDs is about 18 KB of URL, past the gateway's limit;
+// batches of ID_FILTER_BATCH_SIZE stay under it (as lib/access.ts does).
+const DELETE_BATCH_SIZE = ID_FILTER_BATCH_SIZE;
 
 async function deleteByIds(db: Db, table: string, ids: string[]) {
     for (const batch of chunkArray(ids, DELETE_BATCH_SIZE)) {
         const { error } = await (db as any).from(table).delete().in("id", batch);
         await throwIfError(error, `Failed to delete ${table}`);
     }
+}
+
+/**
+ * Every row of a filtered read, keyset-paged by id. A single select returns at
+ * most PostgREST's max_rows (1000 in supabase/config.toml) without an error,
+ * so a cleanup that acted on one would delete (or keep) only that prefix and
+ * still report success. `build` returns the filtered builder, without order
+ * or limit. A failure throws "<context>: <message>", like throwIfError.
+ */
+async function selectEveryRow<T extends Record<string, unknown>>(
+    context: string,
+    build: () => unknown,
+): Promise<T[]> {
+    try {
+        return await selectAllByKey<T>(context, build);
+    } catch (error) {
+        const failure = queryFailureCause(error) as { message?: string } | null;
+        throw new Error(`${context}: ${failure?.message ?? "unknown error"}`, {
+            cause: error,
+        });
+    }
+}
+
+/** {@link selectEveryRow} for a filter on many ids, one URL-safe batch at a time. */
+async function selectEveryRowIn<T extends Record<string, unknown>>(
+    context: string,
+    ids: string[],
+    build: (batch: string[]) => unknown,
+): Promise<T[]> {
+    const rows: T[] = [];
+    for (const batch of chunkArray(ids, DELETE_BATCH_SIZE)) {
+        rows.push(...(await selectEveryRow<T>(context, () => build(batch))));
+    }
+    return rows;
 }
 
 /**
@@ -66,12 +108,10 @@ async function partitionOwnedProjects(
     db: Db,
     userId: string,
 ): Promise<{ personal: string[]; org: string[] }> {
-    const { data, error } = await db
-        .from("projects")
-        .select("id, org_id")
-        .eq("user_id", userId);
-    await throwIfError(error, "Failed to load user projects");
-    const rows = (data ?? []) as { id: string | null; org_id?: string | null }[];
+    const rows = await selectEveryRow<{ id: string | null; org_id?: string | null }>(
+        "Failed to load user projects",
+        () => db.from("projects").select("id, org_id").eq("user_id", userId),
+    );
     return {
         personal: uniqueIds(
             rows.filter((row) => !row.org_id).map((row) => row.id),
@@ -105,30 +145,19 @@ async function orgProjectIdsHoldingUserContent(
 ): Promise<string[]> {
     const results = await Promise.all(
         PROJECT_CONTENT_TABLES.map((table) =>
-            (db as any)
-                .from(table)
-                .select("project_id")
-                .eq("user_id", userId)
-                .not("project_id", "is", null),
+            selectEveryRow<{ project_id: string | null }>(
+                `Failed to load ${table} projects`,
+                () =>
+                    (db as any)
+                        .from(table)
+                        .select("id, project_id")
+                        .eq("user_id", userId)
+                        .not("project_id", "is", null),
+            ),
         ),
     );
 
-    const candidateIds: string[] = [];
-    for (const [index, result] of results.entries()) {
-        await throwIfError(
-            result.error,
-            `Failed to load ${PROJECT_CONTENT_TABLES[index]} projects`,
-        );
-        candidateIds.push(
-            ...uniqueIds(
-                ((result.data ?? []) as { project_id: string | null }[]).map(
-                    (row) => row.project_id,
-                ),
-            ),
-        );
-    }
-
-    const unique = uniqueIds(candidateIds);
+    const unique = uniqueIds(results.flat().map((row) => row.project_id));
     if (unique.length === 0) return [];
 
     const orgProjectIds: string[] = [];
@@ -168,65 +197,58 @@ async function getDocumentIdsForAccountDeletion(
     personalProjectIds: string[],
     orgProjectIds: string[],
 ): Promise<string[]> {
-    const [ownedDocs, projectDocs, orgProjectDocs] = await Promise.all([
-        db.from("documents").select("id, org_id, workflow_id").eq("user_id", userId),
-        personalProjectIds.length > 0
-            ? db
-                  .from("documents")
-                  .select("id, org_id, workflow_id")
-                  .in("project_id", personalProjectIds)
-            : Promise.resolve({ data: [], error: null }),
-        orgProjectIds.length > 0
-            ? db
-                  .from("documents")
-                  .select("id, org_id")
-                  .in("project_id", orgProjectIds)
-            : Promise.resolve({ data: [], error: null }),
-    ]);
-
-    await throwIfError(ownedDocs.error, "Failed to load user documents");
-    await throwIfError(projectDocs.error, "Failed to load project documents");
-    await throwIfError(
-        orgProjectDocs.error,
-        "Failed to load organization project documents",
-    );
-
     type DocRow = {
         id: string | null;
         org_id?: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
     };
-    const candidates = [
-        ...((ownedDocs.data ?? []) as DocRow[]),
-        ...((projectDocs.data ?? []) as DocRow[]),
-    ];
+    const [ownedDocs, projectDocs, orgProjectDocs] = await Promise.all([
+        selectEveryRow<DocRow>("Failed to load user documents", () =>
+            db.from("documents").select("id, org_id, skill_id").eq("user_id", userId),
+        ),
+        selectEveryRowIn<DocRow>(
+            "Failed to load project documents",
+            personalProjectIds,
+            (batch) =>
+                db
+                    .from("documents")
+                    .select("id, org_id, skill_id")
+                    .in("project_id", batch),
+        ),
+        selectEveryRowIn<DocRow>(
+            "Failed to load organization project documents",
+            orgProjectIds,
+            (batch) =>
+                db.from("documents").select("id, org_id").in("project_id", batch),
+        ),
+    ]);
 
-    // A workflow asset (documents.workflow_id) belongs to its workflow. When
-    // the workflow is organization-owned it survives this deletion, and an
-    // asset stripped from a surviving workflow is a workflow that silently
+    const candidates = [...ownedDocs, ...projectDocs];
+
+    // A skill asset (documents.skill_id) belongs to its skill. When
+    // the skill is organization-owned it survives this deletion, and an
+    // asset stripped from a surviving skill is a skill that silently
     // stopped working — so those documents are kept (and detached) too.
-    const workflowIds = uniqueIds(
-        candidates.map((row) => row.workflow_id ?? null),
+    const skillIds = uniqueIds(
+        candidates.map((row) => row.skill_id ?? null),
     );
-    const survivingWorkflowIds = new Set<string>();
-    for (const batch of chunkArray(workflowIds, DELETE_BATCH_SIZE)) {
-        const { data: workflowRows, error: workflowError } = await db
-            .from("workflows")
+    const survivingSkillIds = new Set<string>();
+    for (const batch of chunkArray(skillIds, DELETE_BATCH_SIZE)) {
+        const { data: skillRows, error: skillError } = await db
+            .from("skills")
             .select("id, org_id")
             .in("id", batch);
-        await throwIfError(workflowError, "Failed to classify workflows");
-        for (const row of (workflowRows ?? []) as {
+        await throwIfError(skillError, "Failed to classify skills");
+        for (const row of (skillRows ?? []) as {
             id: string | null;
             org_id?: string | null;
         }[]) {
-            if (row.id && row.org_id) survivingWorkflowIds.add(row.id);
+            if (row.id && row.org_id) survivingSkillIds.add(row.id);
         }
     }
 
     const keep = new Set([
-        ...uniqueIds(
-            ((orgProjectDocs.data ?? []) as DocRow[]).map((row) => row.id),
-        ),
+        ...uniqueIds(orgProjectDocs.map((row) => row.id)),
         ...uniqueIds(
             candidates.filter((row) => !!row.org_id).map((row) => row.id),
         ),
@@ -234,8 +256,8 @@ async function getDocumentIdsForAccountDeletion(
             candidates
                 .filter(
                     (row) =>
-                        !!row.workflow_id &&
-                        survivingWorkflowIds.has(row.workflow_id),
+                        !!row.skill_id &&
+                        survivingSkillIds.has(row.skill_id),
                 )
                 .map((row) => row.id),
         ),
@@ -293,14 +315,14 @@ async function detachOrgProjectContent(
         await throwIfError(error, `Failed to detach organization ${table}`);
     }
 
-    // A firm's shared workflows are not the personal property of whoever
+    // A firm's shared skills are not the personal property of whoever
     // first drafted them.
-    const { error: workflowError } = await db
-        .from("workflows")
+    const { error: skillError } = await db
+        .from("skills")
         .update({ user_id: null })
         .eq("user_id", userId)
         .not("org_id", "is", null);
-    await throwIfError(workflowError, "Failed to detach organization workflows");
+    await throwIfError(skillError, "Failed to detach organization skills");
 
     await detachChildrenOfSurvivingContent(db, userId);
 }
@@ -308,10 +330,10 @@ async function detachOrgProjectContent(
 /**
  * Two kinds of row hang off content that has just been handed to an
  * organization and carry a `user_id` of their own: the chat threads attached
- * to a review, and the asset documents attached to a workflow
- * (documents.workflow_id). Their parent FKs already cascade, so keeping the
+ * to a review, and the asset documents attached to a skill
+ * (documents.skill_id). Their parent FKs already cascade, so keeping the
  * parent while cascading the child away would leave a review nobody appears
- * to have worked on and a workflow whose assets have silently vanished.
+ * to have worked on and a skill whose assets have silently vanished.
  */
 async function detachChildrenOfSurvivingContent(db: Db, userId: string) {
     const pairs = [
@@ -322,27 +344,22 @@ async function detachChildrenOfSurvivingContent(db: Db, userId: string) {
             label: "review chats",
         },
         {
-            // Workflow assets are `documents` rows with a workflow_id since
-            // 20260901_03 folded workflow_reference_documents away.
+            // Skill assets are `documents` rows with a skill_id since
+            // 20260901_03 folded skill_reference_documents away.
             table: "documents",
-            fk: "workflow_id",
-            parent: "workflows",
-            label: "workflow assets",
+            fk: "skill_id",
+            parent: "skills",
+            label: "skill assets",
         },
     ] as const;
 
     for (const { table, fk, parent, label } of pairs) {
-        const { data, error } = await (db as any)
-            .from(table)
-            .select(fk)
-            .eq("user_id", userId);
-        await throwIfError(error, `Failed to load ${label}`);
-
-        const parentIds = uniqueIds(
-            ((data ?? []) as Record<string, string | null>[]).map(
-                (row) => row[fk],
-            ),
+        const rows = await selectEveryRow<Record<string, string | null>>(
+            `Failed to load ${label}`,
+            () => (db as any).from(table).select(`id, ${fk}`).eq("user_id", userId),
         );
+
+        const parentIds = uniqueIds(rows.map((row) => row[fk]));
         if (parentIds.length === 0) continue;
 
         // A parent survives when it is org-owned — either detached moments
@@ -403,7 +420,7 @@ async function claimedStoragePaths(
     };
 
     for (const batch of chunkArray(paths, DELETE_BATCH_SIZE)) {
-        // Workflow-asset files are claimed through document_versions too:
+        // Skill-asset files are claimed through document_versions too:
         // 20260901_03 gave every legacy reference file a version row carrying
         // its original workflow-references/ storage path.
         const [versions, pdfVersions] = await Promise.all([
@@ -462,7 +479,7 @@ async function claimedStoragePaths(
  *
  * This used to delete the prefixes wholesale, which was correct only while
  * "the uploader's account is gone" implied "the uploaded rows are gone". It
- * no longer does: an organization keeps the documents and workflow references
+ * no longer does: an organization keeps the documents and skill references
  * its departing member created, and those rows still address bytes filed
  * under that member's id. Deleting the prefix left the firm holding a
  * document row whose every version pointed at a 404.
@@ -716,16 +733,16 @@ export async function deleteAllUserChats(
     // in the same transaction, including Word chats removed by document
     // cascades. An assistant chat carries its workspace (a project chat its
     // project's), so it is deleted by filter, with no pre-enumeration for a
-    // new one to slip past. Word chats exist only in Personal: the add-in
-    // works nowhere else.
+    // new one to slip past. A Word chat carries its workspace too, so it is
+    // deleted the same way; the document rows stay, since one document can
+    // hold chats in several workspaces.
     const assistantChats = db.from("chats").delete().eq("user_id", userId);
+    const wordChats = db.from("word_chats").delete().eq("user_id", userId);
     const [assistantResult, wordResult] = await Promise.all([
         orgId
             ? assistantChats.eq("org_id", orgId)
             : assistantChats.is("org_id", null),
-        orgId
-            ? Promise.resolve({ error: null })
-            : db.from("word_documents").delete().eq("user_id", userId),
+        orgId ? wordChats.eq("org_id", orgId) : wordChats.is("org_id", null),
     ]);
 
     await throwIfError(assistantResult.error, "Failed to delete assistant chats");
@@ -743,15 +760,12 @@ async function deleteUserTabularReviewChats(
     userId: string,
     orgId: string | null,
 ) {
-    const { data: chats, error: chatsError } = await db
-        .from("tabular_review_chats")
-        .select("id, review_id")
-        .eq("user_id", userId);
-    await throwIfError(chatsError, "Failed to load tabular chats");
-    const rows = (chats ?? []) as {
+    const rows = await selectEveryRow<{
         id: string | null;
         review_id: string | null;
-    }[];
+    }>("Failed to load tabular chats", () =>
+        db.from("tabular_review_chats").select("id, review_id").eq("user_id", userId),
+    );
 
     const reviewsInWorkspace = new Set<string>();
     for (const batch of chunkArray(
@@ -785,15 +799,15 @@ export async function deleteAllUserTabularReviews(
     userId: string,
     orgId: string | null,
 ) {
-    const owned = db.from("tabular_reviews").select("id").eq("user_id", userId);
-    const { data: reviews, error: reviewsError } = await (orgId
-        ? owned.eq("org_id", orgId)
-        : owned.is("org_id", null));
-    await throwIfError(reviewsError, "Failed to load tabular reviews");
-
-    const reviewIds = uniqueIds(
-        ((reviews ?? []) as { id: string | null }[]).map((row) => row.id),
+    const reviews = await selectEveryRow<{ id: string | null }>(
+        "Failed to load tabular reviews",
+        () => {
+            const owned = db.from("tabular_reviews").select("id").eq("user_id", userId);
+            return orgId ? owned.eq("org_id", orgId) : owned.is("org_id", null);
+        },
     );
+
+    const reviewIds = uniqueIds(reviews.map((row) => row.id));
     if (reviewIds.length === 0) return 0;
 
     // The parent delete is atomic. Its FK cascades fire the conversation
@@ -808,7 +822,7 @@ export async function deleteAllUserTabularReviews(
  * that organization before the account goes.
  *
  * `playbooks.user_id` is NOT NULL and cascades from auth.users, so unlike a
- * project or workflow a playbook cannot be detached to a null creator: left
+ * project or skill a playbook cannot be detached to a null creator: left
  * alone, the firm's published policy would vanish with whoever first wrote
  * it. The organization's owners already own every public playbook, so the
  * creator moves to the same successor the departure functions pick for the
@@ -816,19 +830,18 @@ export async function deleteAllUserTabularReviews(
  * is deleted with the account, matching docs/playbooks.md.
  */
 async function handOverOrgPlaybooks(db: Db, userId: string) {
-    const { data, error } = await db
-        .from("playbooks")
-        .select("id, org_id")
-        .eq("user_id", userId)
-        .eq("visibility", "organization")
-        .not("org_id", "is", null);
-    await throwIfError(error, "Failed to load organization playbooks");
-
-    const orgIds = uniqueIds(
-        ((data ?? []) as { org_id?: string | null }[]).map(
-            (row) => row.org_id ?? null,
-        ),
+    const rows = await selectEveryRow<{ org_id?: string | null }>(
+        "Failed to load organization playbooks",
+        () =>
+            db
+                .from("playbooks")
+                .select("id, org_id")
+                .eq("user_id", userId)
+                .eq("visibility", "organization")
+                .not("org_id", "is", null),
     );
+
+    const orgIds = uniqueIds(rows.map((row) => row.org_id ?? null));
     for (const orgId of orgIds) {
         const successor = await db.rpc("org_default_departure_successor", {
             p_org_id: orgId,
@@ -892,17 +905,17 @@ export async function deleteUserProjects(
     userId: string,
     orgId: string | null,
 ) {
-    const created = db.from("projects").select("id").eq("user_id", userId);
-    const { data: projects, error: projectsError } = await (orgId
-        ? created.eq("org_id", orgId)
-        : created.is("org_id", null));
-    await throwIfError(projectsError, "Failed to load user projects");
+    const projects = await selectEveryRow<{ id: string | null }>(
+        "Failed to load user projects",
+        () => {
+            const created = db.from("projects").select("id").eq("user_id", userId);
+            return orgId ? created.eq("org_id", orgId) : created.is("org_id", null);
+        },
+    );
 
     return deleteProjectsByIds(
         db,
-        ((projects ?? []) as { id: string | null }[])
-            .map((row) => row.id)
-            .filter((id): id is string => !!id),
+        projects.map((row) => row.id).filter((id): id is string => !!id),
     );
 }
 
@@ -994,15 +1007,15 @@ export async function deleteUserAccountData(
         db.from("tabular_reviews").delete().eq("user_id", userId),
         db.from("chats").delete().eq("user_id", userId),
         db.from("word_documents").delete().eq("user_id", userId),
-        db.from("hidden_workflows").delete().eq("user_id", userId),
+        db.from("hidden_skills").delete().eq("user_id", userId),
         db
-            .from("workflow_open_source_submissions")
+            .from("skill_open_source_submissions")
             .delete()
             .eq("submitted_by_user_id", userId),
-        db.from("workflow_shares").delete().eq("shared_by_user_id", userId),
+        db.from("skill_shares").delete().eq("shared_by_user_id", userId),
         userEmail
             ? db
-                  .from("workflow_shares")
+                  .from("skill_shares")
                   .delete()
                   .eq("shared_with_email", userEmail.trim().toLowerCase())
             : Promise.resolve({ error: null }),
@@ -1012,7 +1025,7 @@ export async function deleteUserAccountData(
         db.from("audit_events").update({ user_id: null, user_email: null }).eq("user_id", userId).not("org_id", "is", null),
         db.from("quick_actions").delete().eq("user_id", userId),
         db
-            .from("default_workflow_installations")
+            .from("default_skill_installations")
             .delete()
             .eq("user_id", userId),
     ];
@@ -1022,11 +1035,11 @@ export async function deleteUserAccountData(
         await throwIfError(result.error, "Failed to delete account data");
     }
 
-    const { error: workflowsError } = await db
-        .from("workflows")
+    const { error: skillsError } = await db
+        .from("skills")
         .delete()
         .eq("user_id", userId);
-    await throwIfError(workflowsError, "Failed to delete workflows");
+    await throwIfError(skillsError, "Failed to delete skills");
 
     await deleteUserPlaybooks(db, userId, userEmail);
 

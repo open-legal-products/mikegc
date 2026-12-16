@@ -143,7 +143,7 @@ or delete (after asking). Each row has:
   procurement contract";
 - the member to **Assign to**;
 - **AI preprocessing**, Yes or No;
-- a **Preprocessing rule**: an assistant workflow or a playbook for
+- a **Preprocessing rule**: an assistant skill or a playbook for
   preprocessing to follow, or none.
 
 A member can have several rules. Rules are tried from the top, so put the most
@@ -159,11 +159,11 @@ requests are left unassigned and nothing is preprocessed.
 With AI preprocessing on, once MikeGC has recorded a request the rule assigns,
 and attached its documents, it works on the request in the background, before
 the reviewer picks it up. For a request from a thread, it first checks that
-the workflow or playbook has what it needs and asks the requester for
-anything missing (see [Stage 2](#stage-2-what-the-playbook-or-workflow-needs)).
+the skill or playbook has what it needs and asks the requester for
+anything missing (see [Stage 2](#stage-2-what-the-playbook-or-skill-needs)).
 Then:
 
-- **With a workflow**, MikeGC follows the workflow's instructions to answer
+- **With a skill**, MikeGC follows the skill's instructions to answer
   the request and suggest changes to its documents.
 - **With a playbook**, MikeGC reviews each document against the playbook, as a
   playbook review does, and the review appears in that admin's playbook runs.
@@ -180,7 +180,7 @@ it, naming the documents it couldn't read.
 
 Preprocessing runs as the owner or admin who last saved the intake settings,
 with their access and the organization's model keys, on a mid-tier model (for
-example Claude Sonnet). A workflow or playbook newly chosen in a rule must be
+example Claude Sonnet). A skill or playbook newly chosen in a rule must be
 one the admin saving it can open; one that later can't be opened, a missing
 model key, or an admin who no longer administers the organization is
 explained in the note instead. Its answer is a first draft for a lawyer, not
@@ -232,7 +232,7 @@ there:
 
 1. **Asks for missing details on its own**: first what it needs to choose a
    triage rule, then, once a rule applies, what that rule's playbook or
-   workflow needs before preprocessing can run.
+   skill needs before preprocessing can run.
 2. **Posts a lawyer's questions**, asked from the request page.
 3. **Replies on resolution**, when the lawyer chooses to, with a reply they
    write and the documents they choose.
@@ -271,16 +271,16 @@ questions go in MikeGC's acknowledgement; the agent reads each answer over
 the whole thread, updates the request's details from it, and chooses the
 rule or asks once more.
 
-### Stage 2: what the playbook or workflow needs
+### Stage 2: what the playbook or skill needs
 
 Once a rule with AI preprocessing applies, a readiness check runs before
 preprocessing. It reads the request, its replies, its documents (the first
-20,000 characters of each), the rule's condition, and the workflow's
+20,000 characters of each), the rule's condition, and the skill's
 instructions or the playbook's description, represented party, document
 types, jurisdictions and rule names and conditions (required rules first,
 without positions or sample clauses). It asks only what that playbook or
-workflow needs: an agreement that isn't attached, a schedule it refers to,
-which side we are on or which entity is signing, a deadline the workflow asks
+skill needs: an agreement that isn't attached, a schedule it refers to,
+which side we are on or which entity is signing, a deadline the skill asks
 for. If something is missing, the request (already assigned) waits on the
 requester and preprocessing waits too; MikeGC's acknowledgement waits for
 this check, so its questions go in the same message. When nothing is missing,
@@ -755,7 +755,8 @@ Apply both before starting the new build. Jobs queued as `intake.inbound` or
 `intake.agent`: let the queue drain before upgrading.
 
 `INTAKE_GMAIL_SERVICE_ACCOUNT_KEY` (a Google service account's JSON key) is
-optional: it serves Gmail mailboxes whose organization didn't paste its own
+optional, and only the API and the worker are started with it
+([Secrets by role](deployment.md#secrets-by-role)): it serves Gmail mailboxes whose organization didn't paste its own
 key, but only the mailboxes `INTAKE_GMAIL_SHARED_MAILBOXES` grants that
 organization. Domain-wide delegation lets the shared account act as any user
 in the delegating domain, so without this list any organization's admin could
@@ -768,7 +769,9 @@ entry isn't offered the shared account and must paste its own key; a mailbox
 already connected that isn't granted stops being read and replied from, and
 Intake settings asks for the organization's own key. Upgrading a deployment
 that uses the shared key: add an entry for every organization whose Gmail
-mailbox relies on it. Otherwise no new environment variables are
+mailbox relies on it. The backend warns at startup when the shared key is
+set and no organization is granted a mailbox, and when an entry can't be read
+(it counts such entries; a mistyped entry grants nothing). Otherwise no new environment variables are
 required: the webhook and notification URLs are built from `API_PUBLIC_URL`,
 the request links in members' notes from `FRONTEND_URL`, and secrets are
 encrypted with `MCP_CONNECTORS_ENCRYPTION_SECRET` (or
@@ -798,7 +801,7 @@ gateway. For local development, run a tunnel and set
 
 ### Background work after updates and deletion
 
-Apply `20261112_06_intake_side_effect_guards.sql` before deploying the follow-up
+Apply `20261216_01_intake_side_effect_guards.sql` before deploying the follow-up
 workers. Deleting an organization cancels its pending deliveries. Restoring it
 does not automatically send those cancelled messages; a member can explicitly
 retry them. Workers check suspension again before external writes and upload

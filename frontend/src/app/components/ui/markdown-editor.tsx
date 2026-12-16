@@ -657,7 +657,9 @@ export function MarkdownEditor({
         </div>
       )}
       {readOnly && (
-        <div className="flex h-9 shrink-0 items-center justify-between bg-app-surface px-5">
+        <div
+          className="flex h-9 shrink-0 items-center justify-between bg-app-surface px-5"
+        >
           <span className="text-xs font-medium text-gray-500">Read-only</span>
           {editor && (
             <AppToolbarButton

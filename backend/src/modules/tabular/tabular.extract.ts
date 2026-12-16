@@ -6,6 +6,7 @@ import { runIsolatedExtraction } from "../../lib/extraction/isolated";
 import {
     completeText,
     streamChatWithTools,
+    type UsageContext,
     type UserApiKeys,
 } from "../../lib/llm";
 import { AppError } from "../../lib/appError";
@@ -22,6 +23,7 @@ export async function queryTabularCell(
     filename: string,
     documentText: string,
     columnPrompt: string,
+    usage: UsageContext,
     format?: string,
     tags?: string[],
     apiKeys?: UserApiKeys,
@@ -44,6 +46,7 @@ The "summary" field must contain only the extracted value with inline citations 
             user: `Document: ${filename}\n\n${documentText}\n\n---\nInstruction: ${fullPrompt}`,
             maxTokens: 2048,
             apiKeys,
+            usage,
         });
     } catch (err) {
         // Reported once, here, under the kind that names the failure; the
@@ -98,6 +101,7 @@ The "summary" field must contain only the extracted value with inline citations 
 export async function generateChatTitle(
     model: string,
     firstUserMessage: string,
+    usage: UsageContext,
     context?: { reviewTitle?: string | null; projectName?: string | null },
     apiKeys?: UserApiKeys,
 ): Promise<string | null> {
@@ -116,6 +120,7 @@ export async function generateChatTitle(
             user: `${contextBlock}Generate a short title (4-6 words) for a chat that starts with the message below. The title should reflect the user's specific question, not the review or project name. Return only the title, no punctuation, no quotes:\n\n${firstUserMessage}`,
             maxTokens: 64,
             apiKeys,
+            usage,
         });
         return raw.trim().slice(0, 80) || null;
     } catch {
@@ -129,10 +134,11 @@ export async function queryTabularAllColumns(
     documentText: string,
     columns: Column[],
     onResult: (columnIndex: number, result: CellResult) => Promise<void>,
+    usage: UsageContext,
     apiKeys?: UserApiKeys,
     abortSignal?: AbortSignal,
     onActivity?: () => void,
-    reportFailure = true,
+    reportFailure: boolean | ((error: unknown) => boolean) = true,
 ): Promise<void> {
     const columnsDesc = columns
         .map((col) => {
@@ -156,7 +162,8 @@ Rules:
 - The "summary" and "reasoning" string VALUES may use markdown (bullets, bold, italics, etc.) — escape newlines as \\n inside the JSON string. This markdown is rendered in the UI.
 - Output ONLY the JSON lines themselves. Do NOT wrap the response in markdown code fences (e.g. \`\`\`json), and do not add any preamble or summary.`;
 
-    const USER = `Document: ${filename}\n\n${documentText}\n\n---\nColumns to extract:\n${columnsDesc}`;
+    const sourcePrefix = `Document: ${filename}\n\n${documentText}`;
+    const USER = `${sourcePrefix}\n\n---\nColumns to extract:\n${columnsDesc}`;
 
     let contentBuffer = "";
     const pending: Promise<unknown>[] = [];
@@ -198,8 +205,10 @@ Rules:
             model,
             systemPrompt: SYSTEM,
             messages: [{ role: "user", content: USER }],
+            sourcePrefixLength: sourcePrefix.length,
             tools: [],
             apiKeys,
+            usage,
             abortSignal,
             callbacks: {
                 onActivity,
@@ -219,9 +228,12 @@ Rules:
         });
     } catch (err) {
         streamError = err;
-        if (!abortSignal?.aborted && reportFailure) {
-            // Inline callers report here; queue callers let the runner own
-            // retries and severity. Reported once, here, under the kind that names the failure, with
+        if (
+            !abortSignal?.aborted &&
+            (typeof reportFailure === "function" ? reportFailure(err) : reportFailure)
+        ) {
+            // Inline callers report here (a run says whether the failure is
+            // new to it); queue callers let the runner own retries and severity. Reported once, here, under the kind that names the failure, with
             // the provider's error as the cause (provider_error and
             // dependency_status come from it). The raw error is still what is
             // rethrown: the row orchestrator classifies it for the grid, and

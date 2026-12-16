@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   diagnosticErrorTags,
   diagnosticEvent,
 } from "../observability/sentryPrivacy";
 import {
+  extractionLauncherWarnings,
   uploadConversionTimeoutMs,
   uploadJobWallClockMs,
   uploadProcessingConfiguration,
+  gmailSharedMailboxGrants,
+  gmailSharedMailboxWarnings,
   storagePublicEndpointWarnings,
   uploadSessionRateLimitConfiguration,
   validateRuntimeConfiguration,
@@ -19,7 +25,17 @@ const validProduction = {
   SUPABASE_SECRET_KEY: "service-role-key",
   FRONTEND_URL: "https://app.example.test",
   API_PUBLIC_URL: "https://app.example.test/api",
+  DOWNLOAD_SIGNING_SECRET: "d".repeat(64),
+  USER_API_KEYS_ENCRYPTION_SECRET: "u".repeat(64),
 } as NodeJS.ProcessEnv;
+
+// The anon and service_role JWTs that docker-compose.yml and `supabase start`
+// ship: signed with Supabase's published demo JWT secret, so anyone can mint
+// an equivalent service_role token for a server that accepts them.
+const SUPABASE_DEMO_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
+const SUPABASE_DEMO_SERVICE_ROLE_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
 
 describe("runtime authentication configuration", () => {
   it("accepts a complete production configuration", () => {
@@ -123,11 +139,27 @@ describe("runtime authentication configuration", () => {
       },
     );
 
-    it.each([undefined, ""])("allows an absent or empty value %j", (value) => {
+    // Unset, the consumer fails closed on first use (no fallback key, no
+    // plaintext), so a hosted deployment boots and then breaks downloads or
+    // stored credentials. Production refuses that at boot instead.
+    it.each([undefined, ""])("is required in production (%j)", (value) => {
       expect(() =>
         validateRuntimeConfiguration({ ...validProduction, [name]: value }),
-      ).not.toThrow();
+      ).toThrow(`${name} is required in production`);
     });
+
+    it.each([undefined, ""])(
+      "may be absent outside production (%j)",
+      (value) => {
+        expect(() =>
+          validateRuntimeConfiguration({
+            ...validProduction,
+            NODE_ENV: "development",
+            [name]: value,
+          }),
+        ).not.toThrow();
+      },
+    );
 
     it("accepts a value at the minimum length", () => {
       expect(() =>
@@ -139,6 +171,41 @@ describe("runtime authentication configuration", () => {
     });
   });
 
+  it.each([
+    ["SUPABASE_SECRET_KEY", { SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY }],
+    ["SUPABASE_PUBLISHABLE_KEY", { SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY }],
+    [
+      "SUPABASE_ANON_KEY",
+      { SUPABASE_PUBLISHABLE_KEY: undefined, SUPABASE_ANON_KEY: SUPABASE_DEMO_ANON_KEY },
+    ],
+  ])("rejects the published Supabase demo key in %s in production", (name, keys) => {
+    let message = "";
+    try {
+      validateRuntimeConfiguration({ ...validProduction, ...keys });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain(`${name} is a published Supabase demo key`);
+    // Name the variable, never echo the credential.
+    expect(message).not.toContain("eyJ");
+  });
+
+  // docker-compose.yml's backend service: NODE_ENV defaults to development,
+  // the bundled Supabase uses the demo keys, and the two app secrets are
+  // optional. That local stack must keep booting.
+  it("still boots the default local docker compose configuration", () => {
+    expect(() =>
+      validateRuntimeConfiguration({
+        NODE_ENV: "development",
+        FRONTEND_URL: "http://localhost:3000",
+        API_PUBLIC_URL: "http://localhost:3000/api",
+        SUPABASE_URL: "http://gateway:8000",
+        SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY,
+        SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
+      }),
+    ).not.toThrow();
+  });
+
   it("accepts the legacy anon key name for the user-session client", () => {
     expect(() =>
       validateRuntimeConfiguration({
@@ -147,6 +214,26 @@ describe("runtime authentication configuration", () => {
         SUPABASE_ANON_KEY: "legacy-anon-key",
       }),
     ).not.toThrow();
+  });
+});
+
+describe("LLM_PROVIDER_DATA_RETENTION", () => {
+  it.each(["deny", "allow", "ALLOW", ""])("accepts %j", (value) => {
+    expect(() =>
+      validateRuntimeConfiguration({
+        ...validProduction,
+        LLM_PROVIDER_DATA_RETENTION: value,
+      }),
+    ).not.toThrow();
+  });
+
+  it("rejects a value that is neither deny nor allow", () => {
+    expect(() =>
+      validateRuntimeConfiguration({
+        ...validProduction,
+        LLM_PROVIDER_DATA_RETENTION: "off",
+      }),
+    ).toThrow(/LLM_PROVIDER_DATA_RETENTION must be "deny" \(the default\) or "allow"/);
   });
 });
 
@@ -280,7 +367,9 @@ it("identifies invalid configuration fields without sending their values", () =>
   expect(event.tags).toEqual({
     failure_code: "configuration_invalid",
     configuration_fields:
-      "API_PUBLIC_URL,FRONTEND_URL,SUPABASE_PUBLISHABLE_KEY,SUPABASE_URL",
+      "API_PUBLIC_URL,DOWNLOAD_SIGNING_SECRET,FRONTEND_URL,SUPABASE_PUBLISHABLE_KEY,SUPABASE_URL,USER_API_KEYS_ENCRYPTION_SECRET",
+    configuration_reasons:
+      "API_PUBLIC_URL:missing,DOWNLOAD_SIGNING_SECRET:missing,FRONTEND_URL:missing,SUPABASE_PUBLISHABLE_KEY:missing,SUPABASE_URL:malformed,USER_API_KEYS_ENCRYPTION_SECRET:missing",
   });
   expect(JSON.stringify(event)).not.toContain("PRIVATE");
 });
@@ -313,5 +402,166 @@ describe("storagePublicEndpointWarnings", () => {
     ["https://mike.firm.example", "https://mike.firm.example"],
   ])("is quiet for FRONTEND_URL %s with public storage %s", (frontend, endpoint) => {
     expect(at(frontend, endpoint)).toEqual([]);
+  });
+});
+
+describe("the shared Gmail account's grants (INTAKE_GMAIL_SHARED_MAILBOXES)", () => {
+  const acme = "3f2a1b4c-0000-4000-8000-00000000000a";
+  const globex = "9c1d2e3f-0000-4000-8000-00000000000b";
+  const grants = (value: string | undefined) =>
+    Object.fromEntries(
+      gmailSharedMailboxGrants({ INTAKE_GMAIL_SHARED_MAILBOXES: value } as NodeJS.ProcessEnv),
+    );
+
+  it("grants nothing when unset or empty", () => {
+    expect(grants(undefined)).toEqual({});
+    expect(grants("")).toEqual({});
+    expect(grants("  \n ")).toEqual({});
+  });
+  it("reads addresses and domains per organization, separated by commas, spaces or lines", () => {
+    expect(
+      grants(`${acme}=intake@acme.com, ${globex}=@globex.com\n${acme}=legal@acme.com\t${acme}=@acme.co.uk`),
+    ).toEqual({
+      [acme]: ["intake@acme.com", "legal@acme.com", "@acme.co.uk"],
+      [globex]: ["@globex.com"],
+    });
+  });
+  it("compares organization IDs, addresses and domains without regard to case", () => {
+    expect(grants(`${acme.toUpperCase()}=Intake@Acme.COM`)).toEqual({ [acme]: ["intake@acme.com"] });
+  });
+  it("grants nothing for an entry it cannot read, and still reads the others", () => {
+    const malformed = [
+      "intake@acme.com", // no organization
+      `${acme}`, // no mailbox
+      `${acme}=`, // no mailbox
+      `${acme}=acme.com`, // a bare domain: neither an address nor @domain
+      `${acme}=@`, // no domain
+      `${acme}=@localhost`, // no dot
+      `${acme}=a@b@acme.com`, // two @
+      `${acme}=*@acme.com=x`, // a second =
+      `not-a-uuid=intake@acme.com`,
+      `${acme.slice(0, 35)}=intake@acme.com`, // a short ID
+      `"${acme}=intake@acme.com"`, // quoted
+      `${acme}:intake@acme.com`, // wrong separator
+      `${acme}=intake@acme.com;${globex}=@globex.com`, // semicolons
+    ];
+    for (const entry of malformed) expect(grants(entry), entry).toEqual({});
+    expect(grants(`${malformed.join(" ")} ${globex}=@globex.com`)).toEqual({
+      [globex]: ["@globex.com"],
+    });
+  });
+  it("never treats a wildcard or a pattern as one: an entry is an exact address or domain", () => {
+    // Read as literal text, so they can only ever match that literal mailbox.
+    expect(grants(`${acme}=*@acme.com`)).toEqual({ [acme]: ["*@acme.com"] });
+    expect(grants(`${acme}=@*.com`)).toEqual({ [acme]: ["@*.com"] });
+  });
+
+  describe("warnings at boot", () => {
+    const warnings = (env: Record<string, string | undefined>) =>
+      gmailSharedMailboxWarnings(env as NodeJS.ProcessEnv);
+    it("says nothing when the shared account is not in use, or is granted", () => {
+      expect(warnings({})).toEqual([]);
+      // Grants without a key are harmless: there is no account to use.
+      expect(warnings({ INTAKE_GMAIL_SHARED_MAILBOXES: `${acme}=@acme.com` })).toEqual([]);
+      expect(
+        warnings({
+          INTAKE_GMAIL_SERVICE_ACCOUNT_KEY: "{}",
+          INTAKE_GMAIL_SHARED_MAILBOXES: `${acme}=@acme.com`,
+        }),
+      ).toEqual([]);
+    });
+    it("warns when the shared key is set and no organization is granted a mailbox", () => {
+      for (const list of [undefined, "", `${acme}=acme.com`]) {
+        const said = warnings({
+          INTAKE_GMAIL_SERVICE_ACCOUNT_KEY: "{}",
+          INTAKE_GMAIL_SHARED_MAILBOXES: list,
+        });
+        expect(said.at(-1)).toMatch(/grants no organization a mailbox/);
+      }
+    });
+    it("counts entries it cannot read without printing them", () => {
+      const said = warnings({
+        INTAKE_GMAIL_SERVICE_ACCOUNT_KEY: "{}",
+        INTAKE_GMAIL_SHARED_MAILBOXES: `${acme}=@acme.com ${acme}=secret-typo.example intake@oops.example`,
+      });
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatch(/has 2 entries that are not/);
+      expect(said.join(" ")).not.toMatch(/secret-typo|oops\.example|3f2a1b4c/);
+    });
+  });
+});
+
+// MIKE-BACKEND-EC/EE: an image without util-linux booted cleanly, then every
+// text extraction and DOCX upload failed with a bare spawn ENOENT.
+describe("extractionLauncherWarnings", () => {
+  const empty = mkdtempSync(path.join(tmpdir(), "mike-path-empty-"));
+  const withLauncher = mkdtempSync(path.join(tmpdir(), "mike-path-prlimit-"));
+  writeFileSync(path.join(withLauncher, "prlimit"), "#!/bin/sh\n");
+  chmodSync(path.join(withLauncher, "prlimit"), 0o755);
+  afterAll(() => {
+    rmSync(empty, { recursive: true, force: true });
+    rmSync(withLauncher, { recursive: true, force: true });
+  });
+  const env = (PATH: string, isolation = "on") =>
+    ({ PATH, EXTRACTION_ISOLATION: isolation }) as NodeJS.ProcessEnv;
+
+  it("warns once on Linux when prlimit is not on PATH", () => {
+    const warnings = extractionLauncherWarnings(env(empty), "linux", 1000);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/prlimit.*util-linux/s);
+  });
+
+  it("is quiet when an executable prlimit is on PATH", () => {
+    expect(extractionLauncherWarnings(env(`${empty}${path.delimiter}${withLauncher}`), "linux", 1000)).toEqual([]);
+  });
+
+  it("is quiet off Linux, where the parser is not launched through prlimit", () => {
+    expect(extractionLauncherWarnings(env(empty), "darwin", 1000)).toEqual([]);
+  });
+
+  it("is quiet when parser isolation is off", () => {
+    expect(extractionLauncherWarnings(env(empty, "off"), "linux", 0)).toEqual([]);
+  });
+  describe("the parser's own user", () => {
+    const onPath = `${empty}${path.delimiter}${withLauncher}`;
+    const withUser = (id: string) => ({ ...env(onPath), EXTRACTION_USER_ID: id }) as NodeJS.ProcessEnv;
+
+    it("warns when the backend runs as root and the parser would too", () => {
+      const warnings = extractionLauncherWarnings(env(onPath), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/runs as root.*EXTRACTION_USER_ID/s)]);
+    });
+
+    it("is quiet when a root backend starts the parser as another user", () => {
+      expect(extractionLauncherWarnings(withUser("10001"), "linux", 0)).toEqual([]);
+    });
+
+    it("treats an id too large for the operating system as no parser user", () => {
+      expect(extractionLauncherWarnings(withUser("2147483647"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).toEqual(
+        extractionLauncherWarnings(withUser("not-a-number"), "linux", 0),
+      );
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).not.toEqual([]);
+    });
+
+    it("warns that extraction will fail when a backend that is not root is given a parser user", () => {
+      const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
+      expect(warnings).toEqual([expect.stringMatching(/only a backend running as root.*will fail/s)]);
+    });
+
+    it.each(["0", "root", "-5", "10001x"])("rejects %s as the parser user", (id) => {
+      const warnings = extractionLauncherWarnings(withUser(id), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/must be the numeric id of a user other than root/)]);
+    });
+
+    it("warns when a LibreOffice jail is named but cannot be used", () => {
+      const jailed = (id?: string) => ({ ...env(onPath), SOFFICE_JAIL_DIR: "/opt/jail", ...(id ? { EXTRACTION_USER_ID: id } : {}) }) as NodeJS.ProcessEnv;
+      expect(extractionLauncherWarnings(jailed("10001"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(jailed(), "linux", 1000)).toEqual([expect.stringMatching(/SOFFICE_JAIL_DIR is set/)]);
+      expect(extractionLauncherWarnings(jailed(), "darwin", 501)).toEqual([]);
+    });
+
+    it("is quiet on Windows, where processes have no user ids", () => {
+      expect(extractionLauncherWarnings(env(empty), "win32", null)).toEqual([]);
+    });
   });
 });

@@ -70,7 +70,7 @@ function recordWrites(db: any) {
 // Stateful fake with a minimal simulation of the ON DELETE CASCADE from
 // org_members → organizations, so deleting an org also drops its membership
 // rows (as Postgres would). Supports the query subset the cleanup uses:
-// select/eq/neq/in/order/limit/delete/update + thenable.
+// select/eq/neq/gt/in/order/limit/delete/update + thenable.
 //
 // `options.lastOwnerTrigger` additionally simulates the database trigger
 // org_members_protect_last_owner (migration 20261011_01): deleting an
@@ -95,6 +95,7 @@ function makeDb(
             | { type: "is"; col: string; val: unknown }
             | { type: "neq"; col: string; val: unknown }
             | { type: "in"; col: string; vals: unknown[] }
+            | { type: "gt"; col: string; val: unknown }
         )[] = [];
         let op: "select" | "update" | "delete" = "select";
         let payload: Row | null = null;
@@ -111,6 +112,7 @@ function makeDb(
                         : r[f.col] ?? null) === f.val;
                     if (f.type === "eq") return r[f.col] === f.val;
                     if (f.type === "neq") return r[f.col] !== f.val;
+                    if (f.type === "gt") return (r[f.col] as never) > (f.val as never);
                     return f.vals.includes(r[f.col]);
                 }),
             );
@@ -199,6 +201,11 @@ function makeDb(
             },
             neq: (col: string, val: unknown) => {
                 filters.push({ type: "neq", col, val });
+                return builder;
+            },
+            // Keyset pages of lib/batchedQuery: rows strictly after the cursor.
+            gt: (col: string, val: unknown) => {
+                filters.push({ type: "gt", col, val });
                 return builder;
             },
             order: (col: string, opts?: { ascending?: boolean }) => {
@@ -344,13 +351,13 @@ describe("deleteUserOrganizations", () => {
         expect(db._tables.org_members).toHaveLength(1);
     });
 
-    it("keeps a projectless org that still owns workflows", async () => {
-        // Workflows (and documents, and tabular reviews) are filed under an
+    it("keeps a projectless org that still owns skills", async () => {
+        // Skills (and documents, and tabular reviews) are filed under an
         // org independently of any project, and the cleanup detaches them —
         // user_id → NULL, kept for the firm — a few steps before this
         // decision. Judging "the org owns nothing" on projects alone deleted
         // the org anyway; its ON DELETE SET NULL FK then blanked org_id on
-        // the just-detached workflows, leaving rows with no creator and no
+        // the just-detached skills, leaving rows with no creator and no
         // org: invisible to every list, reachable by no access branch,
         // deletable by nobody.
         const db = makeDb({
@@ -359,7 +366,7 @@ describe("deleteUserOrganizations", () => {
                 { id: "m1", org_id: "o1", user_id: "u1", role: "owner", created_at: 1 },
             ],
             projects: [],
-            workflows: [{ id: "w1", org_id: "o1", user_id: null }],
+            skills: [{ id: "w1", org_id: "o1", user_id: null }],
         });
         const error = await rejection(deleteUserOrganizations(db, "u1"));
         // NonRetryableJobError, not Error: no number of retries gives an
@@ -368,7 +375,7 @@ describe("deleteUserOrganizations", () => {
         expect(error).toBeInstanceOf(NonRetryableJobError);
         expect((error as Error).message).toMatch(/only owner of organization o1/);
         expect(db._tables.organizations).toHaveLength(1);
-        expect(db._tables.workflows).toEqual([
+        expect(db._tables.skills).toEqual([
             { id: "w1", org_id: "o1", user_id: null },
         ]);
     });

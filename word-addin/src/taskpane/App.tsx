@@ -5,15 +5,15 @@ import { ApiKeyBanner } from "./components/shell/ApiKeyBanner";
 import { ChatPanel } from "./components/assistant/ChatPanel";
 import { DocumentActions } from "./components/quick-actions/DocumentActions";
 import { ChatHistoryPage } from "./components/history/ChatHistoryPage";
-import { WorkflowPicker } from "./components/workflows/WorkflowPicker";
+import { SkillPicker } from "./components/skills/SkillPicker";
 import { Spinner } from "../shared/ui/spinner";
-import type { Message, Workflow } from "./types";
+import type { Message, Skill } from "./types";
 import {
   FloatingHeader,
   type AddinSection,
 } from "./components/shell/FloatingHeader";
-import { WorkflowDetailsModal } from "./components/workflows/WorkflowDetailsModal";
-import { NewWorkflowModal } from "./components/workflows/NewWorkflowModal";
+import { SkillDetailsModal } from "./components/skills/SkillDetailsModal";
+import { NewSkillModal } from "./components/skills/NewSkillModal";
 import { SettingsPage } from "./components/settings/SettingsPage";
 import {
   useWordChatStoragePreference,
@@ -26,6 +26,16 @@ import type {
   WordChatOpenHandler,
 } from "./lib/wordChatTypes";
 import { setReportingUser } from "./lib/errorReporting";
+import {
+  AddinWorkspaceProvider,
+  useAddinWorkspace,
+} from "./lib/addinWorkspace";
+import type {
+  WordChatStorageMode,
+  WordEditApplyMode,
+} from "./lib/wordChatSettings";
+
+const OPENING_LABEL = "Opening document chats…";
 
 export default function App(): React.ReactElement {
   const { user, loading, error, logout } = useAuth();
@@ -38,39 +48,6 @@ export default function App(): React.ReactElement {
   const editApply = useWordEditApplyMode();
   const wordDocument = useWordDocumentIdentity();
   const [selectedSection, setSelectedSection] = useState<AddinSection>("chat");
-  const [chatSessionKey, setChatSessionKey] = useState(0);
-  const [chatId, setChatId] = useState<string | null>(null);
-  const [chatModel, setChatModel] = useState<string | null>(null);
-  const [lastSelectedChatModel, setLastSelectedChatModel] = useState<
-    string | null
-  >(null);
-  const [chatReasoningLevel, setChatReasoningLevel] =
-    useState<ReasoningLevel | null>(null);
-  const [lastSelectedReasoningLevel, setLastSelectedReasoningLevel] =
-    useState<ReasoningLevel>("high");
-  const [chatInSession, setChatInSession] = useState(false);
-  const [initialMessages, setInitialMessages] = useState<Message[]>([]);
-  // The turn the opened chat still has running on the server, if any. The
-  // panel attaches to it once its session has mounted; it is per-session, so
-  // it travels with `chatSessionKey`.
-  const [resumeTurnId, setResumeTurnId] = useState<string | null>(null);
-  const [workflowPageSelection, setWorkflowPageSelection] =
-    useState<Workflow | null>(null);
-  const [workflowDetailsOpen, setWorkflowDetailsOpen] = useState(false);
-  const [workflowDeleteConfirmOpen, setWorkflowDeleteConfirmOpen] =
-    useState(false);
-  const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
-  const [workflowListRevision, setWorkflowListRevision] = useState(0);
-  const [newQuickActionOpen, setNewQuickActionOpen] = useState(false);
-  const [chatWorkflow, setChatWorkflow] = useState<{
-    id: string;
-    title: string;
-  } | null>(null);
-  const handleChatIdChange = useCallback((nextChatId: string) => {
-    setChatId(nextChatId);
-    setChatInSession(true);
-  }, []);
-  const markChatStarted = useCallback(() => setChatInSession(true), []);
 
   // Show a minimal spinner while the token is being read from storage
   if (loading) {
@@ -88,7 +65,7 @@ export default function App(): React.ReactElement {
   if (wordChatStorage.loading || wordDocument.loading) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Spinner label="Opening document chats…" />
+        <Spinner label={OPENING_LABEL} />
       </div>
     );
   }
@@ -101,8 +78,100 @@ export default function App(): React.ReactElement {
     );
   }
 
-  const wordDocumentId = wordDocument.documentId;
-  const wordChatOwnerId = pendingOwnerId as string;
+  return (
+    <AddinWorkspaceProvider userId={user.id}>
+      <WorkspaceGate
+        section={selectedSection}
+        onSectionChange={setSelectedSection}
+        authError={error}
+        onSignOut={() => void logout()}
+        wordDocumentId={wordDocument.documentId}
+        wordChatOwnerId={user.id}
+        wordChatStorage={wordChatStorage.mode}
+        onStorageModeChange={wordChatStorage.setMode}
+        editApplyMode={editApply.mode}
+        onEditApplyModeChange={editApply.setMode}
+      />
+    </AddinWorkspaceProvider>
+  );
+}
+
+interface TaskPaneProps {
+  section: AddinSection;
+  onSectionChange: (section: AddinSection) => void;
+  authError: string | null;
+  onSignOut: () => void;
+  wordDocumentId: string;
+  wordChatOwnerId: string;
+  wordChatStorage: WordChatStorageMode;
+  onStorageModeChange: (mode: WordChatStorageMode) => Promise<void>;
+  editApplyMode: WordEditApplyMode;
+  onEditApplyModeChange: (mode: WordEditApplyMode) => void;
+}
+
+/**
+ * Waits for the remembered workspace, then shows the pane for it. The pane
+ * is keyed by the workspace: what it holds (the open chat, a chosen
+ * skill, the lists it loaded) belongs to one workspace and is dropped,
+ * never carried across, when the person switches.
+ */
+function WorkspaceGate(props: TaskPaneProps): React.ReactElement {
+  const { workspaceId, ready } = useAddinWorkspace();
+  if (!ready) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner label={OPENING_LABEL} />
+      </div>
+    );
+  }
+  return <TaskPane key={workspaceId} {...props} />;
+}
+
+function TaskPane({
+  section: selectedSection,
+  onSectionChange: setSelectedSection,
+  authError: error,
+  onSignOut,
+  wordDocumentId,
+  wordChatOwnerId,
+  wordChatStorage,
+  onStorageModeChange,
+  editApplyMode,
+  onEditApplyModeChange,
+}: TaskPaneProps): React.ReactElement {
+  const [chatSessionKey, setChatSessionKey] = useState(0);
+  const [chatId, setChatId] = useState<string | null>(null);
+  const [chatModel, setChatModel] = useState<string | null>(null);
+  const [lastSelectedChatModel, setLastSelectedChatModel] = useState<
+    string | null
+  >(null);
+  const [chatReasoningLevel, setChatReasoningLevel] =
+    useState<ReasoningLevel | null>(null);
+  const [lastSelectedReasoningLevel, setLastSelectedReasoningLevel] =
+    useState<ReasoningLevel>("high");
+  const [chatInSession, setChatInSession] = useState(false);
+  const [initialMessages, setInitialMessages] = useState<Message[]>([]);
+  // The turn the opened chat still has running on the server, if any. The
+  // panel attaches to it once its session has mounted; it is per-session, so
+  // it travels with `chatSessionKey`.
+  const [resumeTurnId, setResumeTurnId] = useState<string | null>(null);
+  const [skillPageSelection, setSkillPageSelection] =
+    useState<Skill | null>(null);
+  const [skillDetailsOpen, setSkillDetailsOpen] = useState(false);
+  const [skillDeleteConfirmOpen, setSkillDeleteConfirmOpen] =
+    useState(false);
+  const [newSkillOpen, setNewSkillOpen] = useState(false);
+  const [skillListRevision, setSkillListRevision] = useState(0);
+  const [newQuickActionOpen, setNewQuickActionOpen] = useState(false);
+  const [chatSkill, setChatSkill] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const handleChatIdChange = useCallback((nextChatId: string) => {
+    setChatId(nextChatId);
+    setChatInSession(true);
+  }, []);
+  const markChatStarted = useCallback(() => setChatInSession(true), []);
 
   const renderSection = (): React.ReactElement => {
     switch (selectedSection) {
@@ -115,12 +184,12 @@ export default function App(): React.ReactElement {
             onCreateClose={() => setNewQuickActionOpen(false)}
           />
         );
-      case "workflows":
+      case "skills":
         return (
-          <WorkflowPicker
-            key={workflowListRevision}
-            selectedWorkflow={workflowPageSelection}
-            onSelectedWorkflowChange={setWorkflowPageSelection}
+          <SkillPicker
+            key={skillListRevision}
+            selectedSkill={skillPageSelection}
+            onSelectedSkillChange={setSkillPageSelection}
           />
         );
       case "history":
@@ -128,16 +197,16 @@ export default function App(): React.ReactElement {
           <ChatHistoryPage
             onSelect={openSelectedChat}
             documentId={wordDocumentId}
-            storageMode={wordChatStorage.mode}
+            storageMode={wordChatStorage}
             ownerId={wordChatOwnerId}
           />
         );
       case "settings":
         return (
           <SettingsPage
-            storageMode={wordChatStorage.mode}
+            storageMode={wordChatStorage}
             onStorageModeChange={async (mode) => {
-              await wordChatStorage.setMode(mode);
+              await onStorageModeChange(mode);
               setChatId(null);
               setChatModel(null);
               setChatReasoningLevel(null);
@@ -160,10 +229,10 @@ export default function App(): React.ReactElement {
     activeTurnId,
   ): void => {
     setSelectedSection("chat");
-    setWorkflowPageSelection(null);
-    setWorkflowDetailsOpen(false);
-    setWorkflowDeleteConfirmOpen(false);
-    setChatWorkflow(null);
+    setSkillPageSelection(null);
+    setSkillDetailsOpen(false);
+    setSkillDeleteConfirmOpen(false);
+    setChatSkill(null);
     setChatId(selectedChatId);
     setChatModel(model);
     setChatReasoningLevel(reasoningLevel);
@@ -176,19 +245,19 @@ export default function App(): React.ReactElement {
   const changeSection = (section: AddinSection): void => {
     setSelectedSection(section);
     if (section !== "actions") setNewQuickActionOpen(false);
-    if (section !== "workflows") {
-      setWorkflowPageSelection(null);
-      setWorkflowDetailsOpen(false);
-      setWorkflowDeleteConfirmOpen(false);
+    if (section !== "skills") {
+      setSkillPageSelection(null);
+      setSkillDetailsOpen(false);
+      setSkillDeleteConfirmOpen(false);
     }
   };
 
   const startNewChat = (): void => {
     setSelectedSection("chat");
-    setWorkflowPageSelection(null);
-    setWorkflowDetailsOpen(false);
-    setWorkflowDeleteConfirmOpen(false);
-    setChatWorkflow(null);
+    setSkillPageSelection(null);
+    setSkillDetailsOpen(false);
+    setSkillDeleteConfirmOpen(false);
+    setChatSkill(null);
     setChatId(null);
     setChatModel(null);
     setChatReasoningLevel(null);
@@ -198,15 +267,15 @@ export default function App(): React.ReactElement {
     setChatSessionKey((current) => current + 1);
   };
 
-  const useSelectedWorkflow = (): void => {
-    if (!workflowPageSelection) return;
-    setChatWorkflow({
-      id: workflowPageSelection.id,
-      title: workflowPageSelection.metadata.title,
+  const useSelectedSkill = (): void => {
+    if (!skillPageSelection) return;
+    setChatSkill({
+      id: skillPageSelection.id,
+      title: skillPageSelection.metadata.title,
     });
-    setWorkflowDetailsOpen(false);
-    setWorkflowDeleteConfirmOpen(false);
-    setWorkflowPageSelection(null);
+    setSkillDetailsOpen(false);
+    setSkillDeleteConfirmOpen(false);
+    setSkillPageSelection(null);
     setSelectedSection("chat");
   };
 
@@ -219,27 +288,27 @@ export default function App(): React.ReactElement {
         hasActiveChat={chatInSession}
         currentChatId={chatId}
         onSelectHistoryChat={openSelectedChat}
-        workflowDetailOpen={
-          selectedSection === "workflows" && !!workflowPageSelection
+        skillDetailOpen={
+          selectedSection === "skills" && !!skillPageSelection
         }
-        onWorkflowBack={() => {
-          setWorkflowDetailsOpen(false);
-          setWorkflowDeleteConfirmOpen(false);
-          setWorkflowPageSelection(null);
+        onSkillBack={() => {
+          setSkillDetailsOpen(false);
+          setSkillDeleteConfirmOpen(false);
+          setSkillPageSelection(null);
         }}
-        onOpenWorkflowDetails={() => setWorkflowDetailsOpen(true)}
-        onDeleteWorkflow={() => setWorkflowDeleteConfirmOpen(true)}
-        canDeleteWorkflow={
-          !!workflowPageSelection &&
-          !workflowPageSelection.is_system &&
-          workflowPageSelection.allow_edit !== false
+        onOpenSkillDetails={() => setSkillDetailsOpen(true)}
+        onDeleteSkill={() => setSkillDeleteConfirmOpen(true)}
+        canDeleteSkill={
+          !!skillPageSelection &&
+          !skillPageSelection.is_system &&
+          skillPageSelection.allow_edit !== false
         }
-        onUseWorkflow={useSelectedWorkflow}
-        onNewWorkflow={() => setNewWorkflowOpen(true)}
+        onUseSkill={useSelectedSkill}
+        onNewSkill={() => setNewSkillOpen(true)}
         onNewQuickAction={() => setNewQuickActionOpen(true)}
-        onSignOut={() => void logout()}
+        onSignOut={onSignOut}
         wordDocumentId={wordDocumentId}
-        wordChatStorage={wordChatStorage.mode}
+        wordChatStorage={wordChatStorage}
         wordChatOwnerId={wordChatOwnerId}
       />
 
@@ -273,8 +342,8 @@ export default function App(): React.ReactElement {
             lastSelectedReasoningLevel={lastSelectedReasoningLevel}
             initialMessages={initialMessages}
             resumeTurnId={resumeTurnId}
-            selectedWorkflow={chatWorkflow}
-            onSelectedWorkflowChange={setChatWorkflow}
+            selectedSkill={chatSkill}
+            onSelectedSkillChange={setChatSkill}
             onChatIdChange={handleChatIdChange}
             onChatStarted={markChatStarted}
             onModelSelected={(model) => {
@@ -286,9 +355,9 @@ export default function App(): React.ReactElement {
               setLastSelectedReasoningLevel(level);
             }}
             wordDocumentId={wordDocumentId}
-            editApplyMode={editApply.mode}
-            onEditApplyModeChange={editApply.setMode}
-            wordChatStorage={wordChatStorage.mode}
+            editApplyMode={editApplyMode}
+            onEditApplyModeChange={onEditApplyModeChange}
+            wordChatStorage={wordChatStorage}
             wordChatOwnerId={wordChatOwnerId}
           />
         </div>
@@ -299,29 +368,29 @@ export default function App(): React.ReactElement {
         )}
       </div>
 
-      <WorkflowDetailsModal
-        open={workflowDetailsOpen && !!workflowPageSelection}
-        workflow={workflowPageSelection}
-        onClose={() => setWorkflowDetailsOpen(false)}
-        onUpdated={setWorkflowPageSelection}
-        deleteConfirmOpen={workflowDeleteConfirmOpen}
-        onDeleteConfirmOpenChange={setWorkflowDeleteConfirmOpen}
-        onDeleted={(workflowId) => {
-          setWorkflowDetailsOpen(false);
-          setWorkflowDeleteConfirmOpen(false);
-          setWorkflowPageSelection(null);
-          setWorkflowListRevision((current) => current + 1);
-          setChatWorkflow((current) =>
-            current?.id === workflowId ? null : current
+      <SkillDetailsModal
+        open={skillDetailsOpen && !!skillPageSelection}
+        skill={skillPageSelection}
+        onClose={() => setSkillDetailsOpen(false)}
+        onUpdated={setSkillPageSelection}
+        deleteConfirmOpen={skillDeleteConfirmOpen}
+        onDeleteConfirmOpenChange={setSkillDeleteConfirmOpen}
+        onDeleted={(skillId) => {
+          setSkillDetailsOpen(false);
+          setSkillDeleteConfirmOpen(false);
+          setSkillPageSelection(null);
+          setSkillListRevision((current) => current + 1);
+          setChatSkill((current) =>
+            current?.id === skillId ? null : current
           );
         }}
       />
-      <NewWorkflowModal
-        open={newWorkflowOpen}
-        onClose={() => setNewWorkflowOpen(false)}
-        onCreated={(workflow) => {
-          setWorkflowDetailsOpen(false);
-          setWorkflowPageSelection(workflow);
+      <NewSkillModal
+        open={newSkillOpen}
+        onClose={() => setNewSkillOpen(false)}
+        onCreated={(skill) => {
+          setSkillDetailsOpen(false);
+          setSkillPageSelection(skill);
         }}
       />
     </div>

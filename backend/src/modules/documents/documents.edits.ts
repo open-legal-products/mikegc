@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { downloadFile, uploadFile, deleteFileBestEffort, versionStorageKey } from "../../lib/storage";
-import { resolveTrackedChange } from "../../lib/docxTrackedChanges";
+import { resolveDocxRevisions } from "../../lib/docxEditEngine";
 import { buildDownloadUrl } from "../../lib/downloadTokens";
 import { contentSha256, loadActiveVersion } from "../../lib/documentVersions";
 import { ensureDocAccess } from "../../lib/access";
@@ -18,6 +18,22 @@ import { devLog } from "../../lib/log";
 // Accept / reject a tracked-change edit
 // ---------------------------------------------------------------------------
 
+type ResolveEditResult =
+    | { ok: true; body: Record<string, unknown> }
+    | { ok: false; detail: string; status?: number; error?: unknown };
+
+// Each lost swap means exactly one competing review landed, so N reviews fired
+// together need up to N attempts. Five covers a burst of clicks; the short,
+// jittered pause keeps the losers from retrying in step with each other
+// (the same shape as Kubernetes client-go's retry.DefaultRetry).
+const RESOLVE_ATTEMPTS = 5;
+const RETRY_PAUSE_MS = 15;
+const VERSION_CONFLICT = {
+    ok: false,
+    status: 409,
+    detail: "This document changed. Reopen the latest version and try again.",
+} as const;
+
 export async function resolveEdit(
     mode: "accept" | "reject",
     documentId: string,
@@ -25,10 +41,31 @@ export async function resolveEdit(
     userId: string,
     userEmail: string | undefined,
     db: Db,
-): Promise<
-    | { ok: true; body: Record<string, unknown> }
-    | { ok: false; detail: string; status?: number; error?: unknown }
-> {
+): Promise<ResolveEditResult> {
+    // Another card may have won the byte swap. Re-read the edit and bytes,
+    // but only redo a change that still exists: a competing accept/reject
+    // can remove it before its separate status write becomes visible.
+    for (let attempt = 1; attempt <= RESOLVE_ATTEMPTS; attempt++) {
+        const result = await resolveEditOnce(mode, documentId, editId, userId, userEmail, db, attempt > 1);
+        if (result !== "retry") return result;
+        if (attempt < RESOLVE_ATTEMPTS) {
+            await new Promise((resolve) =>
+                setTimeout(resolve, RETRY_PAUSE_MS * attempt * (0.5 + Math.random())),
+            );
+        }
+    }
+    return VERSION_CONFLICT;
+}
+
+async function resolveEditOnce(
+    mode: "accept" | "reject",
+    documentId: string,
+    editId: string,
+    userId: string,
+    userEmail: string | undefined,
+    db: Db,
+    retrying: boolean,
+): Promise<ResolveEditResult | "retry"> {
     devLog(`[edit-resolution] incoming ${mode}`, {
         userId,
         documentId,
@@ -56,7 +93,7 @@ export async function resolveEdit(
         });
         const { data: doc } = await db
             .from("documents")
-            .select("current_version_id, user_id, project_id, org_id, workflow_id, library_kind")
+            .select("current_version_id, user_id, project_id, org_id, skill_id, library_kind")
             .eq("id", documentId)
             .single();
         if (!doc) {
@@ -92,7 +129,7 @@ export async function resolveEdit(
 
     const { data: doc, error: docErr } = await db
         .from("documents")
-        .select("id, current_version_id, user_id, project_id, org_id, workflow_id, library_kind")
+        .select("id, current_version_id, user_id, project_id, org_id, skill_id, library_kind")
         .eq("id", documentId)
         .single();
     devLog(`[edit-resolution] fetched doc`, { doc, docErr });
@@ -122,12 +159,14 @@ export async function resolveEdit(
     const wIds = [edit.del_w_id, edit.ins_w_id].filter(
         (v): v is string => typeof v === "string" && v.length > 0,
     );
-    const { bytes: resolvedBytes, found } = await resolveTrackedChange(
+    // One id names the whole decision: a paragraph's words and its mark, or
+    // both halves of a substitution, are resolved together.
+    const { bytes: resolvedBytes, found } = await resolveDocxRevisions(
         Buffer.from(raw),
         wIds,
         mode,
     );
-    devLog(`[edit-resolution] resolveTrackedChange result`, {
+    devLog(`[edit-resolution] resolveDocxRevisions result`, {
         mode,
         change_id: edit.change_id,
         wIds,
@@ -135,6 +174,9 @@ export async function resolveEdit(
         resolvedByteLength: resolvedBytes?.byteLength ?? 0,
     });
     if (!found) {
+        // The winner may have made the opposite decision. A missing change
+        // cannot establish our requested outcome; leave its status alone.
+        if (retrying) return VERSION_CONFLICT;
         devLog(
             `[edit-resolution] change_id not found in docx — updating status only`,
         );
@@ -189,7 +231,7 @@ export async function resolveEdit(
         if (!versionErr) await deleteFileBestEffort(nextPath, "edit-resolution-conflict");
         return versionErr
             ? { ok: false, detail: "Failed to resolve edit", error: versionErr }
-            : { ok: false, status: 409, detail: "This document changed. Reopen the latest version and try again." };
+            : "retry";
     }
 
     const { error: statusErr } = await db

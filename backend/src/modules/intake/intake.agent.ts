@@ -578,6 +578,7 @@ export async function runIntakeAgent(args: {
       await (args.stream ?? streamChatWithTools)({
         model: args.model.model,
         apiKeys: args.model.apiKeys,
+        usage: { ...args.model.usage, surface: "intake_agent" },
         systemPrompt: prompt.system,
         messages: [{ role: "user", content: prompt.user }],
         tools: AGENT_TOOLS,

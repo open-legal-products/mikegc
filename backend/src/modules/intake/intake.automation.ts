@@ -72,7 +72,7 @@ type RuleRow = {
   condition: string;
   assignee_id: string;
   preprocess: boolean;
-  preprocess_kind: "workflow" | "playbook" | null;
+  preprocess_kind: "skill" | "playbook" | null;
   preprocess_ref: string | null;
 };
 
@@ -464,7 +464,7 @@ export async function updateIntakeAutomation(
           "Rules can only assign to members of the organization.",
         );
     }
-    // A workflow or playbook newly named must open for the admin saving it,
+    // A skill or playbook newly named must open for the admin saving it,
     // as preprocessing runs as them. One already saved stays, so an admin
     // who cannot open it can still change the other rules.
     const { data: saved, error: savedError } = await db
@@ -477,7 +477,7 @@ export async function updateIntakeAutomation(
         .filter((r) => r.preprocess_kind && r.preprocess_ref)
         .map((r) => `${r.preprocess_kind}:${r.preprocess_ref}`),
     );
-    const added = new Map<string, { kind: "workflow" | "playbook"; id: string }>();
+    const added = new Map<string, { kind: "skill" | "playbook"; id: string }>();
     for (const r of rules)
       if (r.preprocess_with && !known.has(`${r.preprocess_with.kind}:${r.preprocess_with.id}`))
         added.set(`${r.preprocess_with.kind}:${r.preprocess_with.id}`, r.preprocess_with);
@@ -488,7 +488,7 @@ export async function updateIntakeAutomation(
             "validation",
             ref.kind === "playbook"
               ? "Choose a playbook you can open."
-              : "Choose an assistant workflow you can open.",
+              : "Choose an assistant skill you can open.",
           );
       } catch (error) {
         return internalFailure(error);
@@ -712,7 +712,9 @@ export async function connectIntakeMailbox(
   if (!current.ok) return current;
   const row = current.data;
   const mailbox = input.mailbox.trim().toLowerCase();
-  if (!EMAIL.test(mailbox) || mailbox.length > 320)
+  // Length first: the pattern backtracks on a long run of dots, so it only
+  // ever reads a value short enough to be an address.
+  if (mailbox.length > 320 || !EMAIL.test(mailbox))
     return failure("validation", "Enter the intake address, such as intake@example.com.");
   const patch: Record<string, unknown> = {
     email_provider: input.provider,

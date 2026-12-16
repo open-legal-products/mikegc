@@ -1,6 +1,6 @@
 import { eventBudget } from "./sentryVolume";
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { identifyApplicationError, diagnosticEnvelope, diagnosticErrorTags, diagnosticEvent, diagnosticRoute, privacyBoundaryIntegration } from './sentryPrivacy';
+import { identifyApplicationError, diagnosticEnvelope, diagnosticErrorTags, diagnosticEvent, diagnosticRoute, privacyBoundaryIntegration, retainExceptionTypes } from './sentryPrivacy';
 
 const id = '8f1c2a3e-1234-4bcd-9e0f-1234567890ab';
 const eventId = '1234567890abcdef1234567890abcdef';
@@ -64,6 +64,33 @@ describe('outbound telemetry privacy boundary', () => {
 
   it.each(['session', 'sessions', 'client_report', 'transaction', 'attachment', 'replay_event', 'replay_recording', 'log', 'span', 'metric', 'profile', 'feedback', 'future_item'])('rejects %s items before network serialization', type => {
     expect(diagnosticEnvelope([{ trace: { transaction: 'Private.pdf' } }, [[{ type, filename: 'Private.pdf' }, { did: 'private-user' }]]])).toBeNull();
+  });
+
+  it('lets logs and metrics leave only with a budget, rebuilt from named attributes and identifier-shaped values', () => {
+    const trace = 'a'.repeat(32);
+    const log = { timestamp: 1, level: 'warn', body: '[dbq] poll failed', trace_id: trace, span_id: 'private', severity_number: 13, attributes: {
+      tool: { value: 'read_document', type: 'string' }, count: { value: 2, type: 'integer' }, ok: { value: true, type: 'boolean' }, api_key: { value: 'sk-private-token', type: 'string' }, matter: { value: 'Private.pdf', type: 'string' },
+      filename: { value: 'Private agreement.pdf', type: 'string' }, 'user.email': { value: 'a@example.com', type: 'string' },
+      'server.address': { value: 'host-1', type: 'string' }, 'sentry.environment': { value: 'production', type: 'string' },
+    } };
+    const envelope = (type: string, items: unknown[]): Parameters<typeof diagnosticEnvelope>[0] => [{ sdk: { name: 'private' } }, [[{ type, item_count: 9, length: 99 }, { version: 2, ingest_settings: { infer_ip: 'auto' }, items }]]];
+    expect(diagnosticEnvelope(envelope('log', [log]))).toBeNull();
+    expect(diagnosticEnvelope(envelope('log', [log]), undefined, () => 0)).toBeNull();
+    expect(diagnosticEnvelope(envelope('log', [log, { ...log, body: 'Private agreement.pdf failed' }, { ...log, level: 'loud' }]), undefined, (_type, count) => count)).toEqual([{}, [[
+      { type: 'log', item_count: 1, content_type: 'application/vnd.sentry.items.log+json' },
+      { version: 2, items: [{ timestamp: 1, trace_id: trace, level: 'warn', body: '[dbq] poll failed', severity_number: 13, attributes: {
+        tool: { value: 'read_document', type: 'string' }, count: { value: 2, type: 'integer' },
+        'sentry.environment': { value: 'production', type: 'string' },
+      } }] },
+    ]]]);
+    const metric = { timestamp: 1, trace_id: trace, name: 'tool_activity', type: 'counter', value: 2, attributes: { outcome: { value: 'refused', type: 'string' } } };
+    const kept = diagnosticEnvelope(envelope('trace_metric', [metric, { ...metric, name: 'Private agreement' }, { ...metric, trace_id: undefined }, { ...metric, value: 'two' }]), undefined, (_type, count) => count);
+    expect(kept).toEqual([{}, [[
+      { type: 'trace_metric', item_count: 1, content_type: 'application/vnd.sentry.items.trace-metric+json' },
+      { version: 2, items: [{ timestamp: 1, trace_id: trace, name: 'tool_activity', type: 'counter', value: 2, attributes: { outcome: { value: 'refused', type: 'string' } } }] },
+    ]]]);
+    expect(JSON.stringify(kept)).not.toContain('Private');
+    expect(JSON.stringify(diagnosticEnvelope(envelope('log', [log]), undefined, (_type, count) => count))).not.toMatch(/sk-private-token|Private\.pdf/);
   });
 
   it('rebuilds mixed envelopes and removes payload sizes and arbitrary envelope metadata', () => {
@@ -229,6 +256,34 @@ it('separates diagnostic probes and allowlists configuration field names', () =>
   expect(diagnosticEvent({ tags: { configuration_fields: 'SUPABASE_URL,private' } }).tags).toEqual({});
 });
 
+// MIKE-BACKEND-5M: the event named the field but not the mistake, so a
+// placeholder, a short value and a missing one were indistinguishable.
+it('allowlists a fixed reason code per configuration field, never a value', () => {
+  expect(diagnosticErrorTags({ configurationReasons: {
+    USER_API_KEYS_ENCRYPTION_SECRET: 'placeholder', DOWNLOAD_SIGNING_SECRET: 'too_short',
+    SUPABASE_URL: 'https://private.example', 'private-field': 'missing', FRONTEND_URL: 31, API_PUBLIC_URL: 'not_https:extra',
+  } })).toEqual({ configuration_reasons: 'DOWNLOAD_SIGNING_SECRET:too_short,USER_API_KEYS_ENCRYPTION_SECRET:placeholder' });
+  expect(diagnosticErrorTags({ configurationReasons: ['SUPABASE_URL:missing'] })).toEqual({});
+  expect(diagnosticErrorTags({ configurationFields: ['LLM_PROVIDER_DATA_RETENTION'], configurationReasons: { LLM_PROVIDER_DATA_RETENTION: 'invalid' } }))
+    .toEqual({ configuration_fields: 'LLM_PROVIDER_DATA_RETENTION', configuration_reasons: 'LLM_PROVIDER_DATA_RETENTION:invalid' });
+  const tag = 'DOWNLOAD_SIGNING_SECRET:missing,USER_API_KEYS_ENCRYPTION_SECRET:too_short';
+  expect(diagnosticEvent({ tags: { configuration_reasons: tag } }).tags).toEqual({ configuration_reasons: tag });
+  for (const bad of ['SUPABASE_URL:private', 'private:missing', 'SUPABASE_URL', 'SUPABASE_URL:missing:31', 'SUPABASE_URL:missing,private', 7]) {
+    expect(diagnosticEvent({ tags: { configuration_reasons: bad } }).tags).toEqual({});
+  }
+  // Every allowlisted field at once still fits one Sentry tag value.
+  const every = diagnosticErrorTags({ configurationReasons: Object.fromEntries('SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY SUPABASE_SECRET_KEY AUTH_HANDOFF_ENCRYPTION_SECRET DOWNLOAD_SIGNING_SECRET USER_API_KEYS_ENCRYPTION_SECRET MCP_CONNECTORS_ENCRYPTION_SECRET FRONTEND_URL API_PUBLIC_URL WORD_ADDIN_URL'.split(' ').map(field => [field, 'placeholder'])) }).configuration_reasons as string;
+  expect(every.length).toBeLessThanOrEqual(200);
+  expect(diagnosticEvent({ tags: { configuration_reasons: every } }).tags).toEqual({ configuration_reasons: every });
+});
+
+it('keeps the count of failed boots in a row as a bounded number', () => {
+  expect(diagnosticEvent({ tags: { boot_failure_count: 37 } }).tags).toEqual({ boot_failure_count: 37 });
+  for (const bad of [0, -1, 1.5, 100001, '37 private', Number.NaN]) {
+    expect(diagnosticEvent({ tags: { boot_failure_count: bad } }).tags).toEqual({});
+  }
+});
+
 
 it('retains a known storage operation and its dependency cause without object keys', () => {
   const error = { name: 'StorageOperationError', operation: 'HEAD', key: 'private-document', cause: { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } } };
@@ -250,10 +305,10 @@ it('distinguishes real project endpoints while dropping IDs and query content', 
 it('keeps a captureMessage event a message when attachStacktrace added a synthetic exception', () => {
   const event = diagnosticEvent({
     message: 'PRIVATE_MESSAGE_TEXT',
-    tags: { component: 'mike-api', http_method: 'GET', http_route: '/workflows', http_status: 500, error_code: 'internal_error' },
+    tags: { component: 'mike-api', http_method: 'GET', http_route: '/skills', http_status: 500, error_code: 'internal_error' },
     exception: { values: [{ type: 'Error', value: 'PRIVATE_MESSAGE_TEXT', mechanism: { type: 'generic', synthetic: true, handled: true }, stacktrace: { frames: [{ filename: 'src/taskpane/lib/errorReporting.ts', lineno: 213, colno: 5 }] } }] },
   });
-  expect(event.message).toBe('Failure in mike-api / GET / /workflows / 500 / internal_error');
+  expect(event.message).toBe('Failure in mike-api / GET / /skills / 500 / internal_error');
   expect(event.exception).toBeUndefined();
   expect(event.stacktrace).toEqual({ frames: [{ filename: 'src/taskpane/lib/errorReporting.ts', lineno: 213, colno: 5 }] });
   expect(JSON.stringify(event)).not.toContain('PRIVATE_');
@@ -281,6 +336,8 @@ it('retains provider categories and retry status without response bodies or cred
   const tags = diagnosticErrorTags(wrapped);
   expect(tags).toEqual({ provider_error: 'invalid_api_key', dependency_status: 401 });
   expect(diagnosticErrorTags(retry)).toEqual({ provider_error: 'retry_exhausted', dependency_status: 401 });
+  // Names are looked up as own keys only, so an inherited Object member is never a category.
+  for (const name of ['constructor', 'toString', '__proto__']) expect(diagnosticErrorTags({ name })).toEqual({});
   expect(diagnosticErrorTags(api)).toEqual({ provider_error: 'api_call', dependency_status: 401 });
   expect(JSON.stringify(diagnosticEvent({ tags, extra: api }))).not.toContain('PRIVATE_');
   const cyclic: { lastError?: unknown } = {};
@@ -354,6 +411,8 @@ it('groups a pinned unreachable-dependency condition as one issue per cause', ()
 
 it('keeps a bounded folded network-failure count and drops anything else', () => {
   expect(diagnosticEvent({ tags: { network_failure_count: 37 } }).tags).toEqual({ network_failure_count: 37 });
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'anonymous', skill_catalog: 'kept' } }).tags).toEqual({ skill_source_auth: 'anonymous', skill_catalog: 'kept' });
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'ghp_private', skill_catalog: 'private' } }).tags).toEqual({});
   for (const bad of [0, -1, 100001, 1.5, '37', 'PRIVATE']) {
     expect(diagnosticEvent({ tags: { network_failure_count: bad } }).tags).toEqual({});
   }
@@ -469,4 +528,40 @@ it('does not mistake dependencies under an application directory for our functio
   ] } });
   expect(JSON.stringify(out)).not.toContain('JaneDoeClaim');
   expect(JSON.stringify(out)).toContain('runJob');
+});
+
+it('keeps a spec-defined DOMException name as the type, but not a custom one', () => {
+  const values = [{ type: 'AbortError' }];
+  retainExceptionTypes(values, [new DOMException('x', 'AbortError')]);
+  expect(values[0]!.type).toBe('AbortError');
+  const custom = [{ type: 'JaneDoeClaimError' }];
+  retainExceptionTypes(custom, [new DOMException('x', 'JaneDoeClaimError')]);
+  expect(custom[0]!.type).toBe('Error');
+});
+
+it('keeps document-text source facts only as their fixed words, never a path, name or exact size', () => {
+  const facts = { storage_failure: 'not_found', storage_backend: 's3', text_job_origin: 'requeue_or_backfill', file_type_class: 'pdf', size_bucket: 'under_1mb' };
+  expect(diagnosticEvent({ tags: facts }).tags).toEqual(facts);
+  for (const storage_failure of ['ambiguous_404', 'bucket_not_found'])
+    expect(diagnosticEvent({ tags: { storage_failure } }).tags).toEqual({ storage_failure });
+  const leaked = { storage_failure: 'documents/u1/d1/source.pdf', storage_backend: 'https://storage.firm.example', text_job_origin: 'jane.doe@example.com', file_type_class: 'Synthetic_Client_NDA.pdf', size_bucket: '2500000' };
+  const out = diagnosticEvent({ tags: leaked });
+  expect(out.tags).toEqual({});
+  expect(JSON.stringify(out)).not.toMatch(/source\.pdf|firm\.example|jane|Synthetic|2500000/);
+});
+
+// MIKE-FRONTEND-6D/96: a gateway started without a usable API_BASE_URL filed
+// an error-level issue per route. It is one operator condition per cause,
+// kept apart from a refused connection by its stage.
+it('groups a misconfigured gateway as one issue per cause, whatever the route', () => {
+  const gateway = (method: string, route: string, code = 'api_base_url_missing') => diagnosticEvent({
+    fingerprint: ['upstream-unavailable'], level: 'warning',
+    tags: { component: 'api-gateway', stage: 'gateway-config', http_method: method, http_route: route, http_status: 503, failure_code: code },
+    exception: { values: [{ type: 'BackendOriginError', value: 'API_BASE_URL is required at runtime.' }] },
+  });
+  const session = gateway('GET', '/auth/session');
+  expect(session.fingerprint).toEqual(['upstream-unavailable', 'api-gateway', 'api_base_url_missing', 'gateway-config']);
+  expect(session.tags).toMatchObject({ failure_code: 'api_base_url_missing' });
+  expect(gateway('POST', '/chat').fingerprint).toEqual(session.fingerprint);
+  expect(gateway('GET', '/auth/session', 'api_base_url_invalid').fingerprint).not.toEqual(session.fingerprint);
 });

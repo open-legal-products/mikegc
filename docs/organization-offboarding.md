@@ -11,8 +11,8 @@ account. An organization never acquires someone's personal workspace.
 | Public or shared with remaining members, without another owner | Transfer to one selected member; default to a remaining organization owner. |
 | Private and unshared, without another owner | Archive for 30 days, then permanently delete. |
 
-The rules cover projects, workflows, standalone chats, tabular reviews and
-uploaded library documents. Project and workflow contents follow their parent.
+The rules cover projects, skills, standalone chats, tabular reviews and
+uploaded library documents. Project and skill contents follow their parent.
 Library files referenced by retained conversations or reviews are retained too.
 Recovering archived work also recovers its archived library dependencies when
 those dependencies are still within their recovery period.
@@ -85,11 +85,18 @@ MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend npm test --prefix backend -- \
 ## Organization audit log
 
 Owners and admins open **Organization → Audit log**. It uses the
-same table, date selector, type/status/application filters, search, scrolling,
+same table, date selector, type/status/feature filters, search, scrolling,
 event details and export modal as **Settings → My Activity**. It has no entry in the
 account dropdown. CSV exports preserve the selected organization and filters,
 include its ID, and contain up to 2,000 events; narrow the period for larger logs.
 Authorization is rechecked when listing, queuing, building and downloading.
+
+**Settings → My Activity** is the person's own actions across every workspace.
+For someone with an organization, each row names its workspace (Personal or the
+organization's current name, still shown after they leave it) and a workspace
+filter narrows the list and its export to one. The CSV adds `workspace` and
+`organization_id` columns. The organization audit log is one workspace and has
+neither.
 
 Events carry an immutable organization identifier independent of the actor's
 current membership and the continued existence of a resource. Creation is
@@ -136,7 +143,7 @@ No additional service or production dependency is required.
 
 Owners open active private organization items from **Organization → Audit log →
 Event details**, using the footer's Open button. There is no separate Private
-Content page; its former URL redirects to the audit log. Projects, workflows,
+Content page; its former URL redirects to the audit log. Projects, skills,
 chats, reviews and documents are supported. Personal workspaces are excluded.
 Admins do not receive private access automatically; existing explicit private
 content permissions continue to apply. The permissions API remains available,

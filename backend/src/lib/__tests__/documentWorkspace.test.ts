@@ -22,11 +22,11 @@ function doc(
     id: string,
     placement: {
         project_id?: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
         org_id?: string | null;
     },
 ) {
-    return { id, project_id: null, workflow_id: null, org_id: null, ...placement };
+    return { id, project_id: null, skill_id: null, org_id: null, ...placement };
 }
 
 describe("findDocumentsOutsideWorkspace", () => {
@@ -115,11 +115,11 @@ describe("findDocumentsOutsideWorkspace", () => {
         fake.done();
     });
 
-    it("leaves a workflow's own files to the workflow", async () => {
+    it("leaves a skill's own files to the skill", async () => {
         const fake = scriptedDb([
             {
                 table: "documents",
-                data: [doc("asset", { workflow_id: "wf", org_id: FIRM })],
+                data: [doc("asset", { skill_id: "wf", org_id: FIRM })],
             },
         ]);
         expect(
@@ -211,5 +211,96 @@ describe("findNewAttachmentsOutsideWorkspace", () => {
             }),
         ).toEqual(["other-file"]);
         fake.done();
+    });
+    it("places a skill's file, attached by id, by its skill", async () => {
+        const fake = scriptedDb([
+            {
+                table: "documents",
+                data: [doc("asset", { skill_id: "wf", org_id: null })],
+            },
+            { table: "skills", data: [{ id: "wf", org_id: FIRM }] },
+            organizations,
+        ]);
+        expect(
+            await findNewAttachmentsOutsideWorkspace(fake.db, {
+                messages: [{ files: [{ document_id: "asset" }] }],
+                chatId: null,
+                orgId: null,
+            }),
+        ).toEqual(["asset"]);
+        fake.done();
+    });
+
+    it("refuses a saved skill from another workspace, never a catalog one", async () => {
+        const fake = scriptedDb([
+            { table: "skills", data: [{ id: "wf", org_id: null }] },
+            organizations,
+        ]);
+        expect(
+            await findNewAttachmentsOutsideWorkspace(fake.db, {
+                messages: [
+                    { skill: { id: "wf" } },
+                    { skill: { id: "builtin-nda-review" } },
+                ],
+                chatId: null,
+                orgId: FIRM,
+            }),
+        ).toEqual(["wf"]);
+        // The catalog skill was never looked up.
+        expect(fake.calls[0].filters).toEqual([["in", "id", ["wf"]]]);
+        fake.done();
+    });
+
+    it("refuses another workspace's playbook, and ignores an id that cannot name one", async () => {
+        const playbookId = "5d0c1c7e-8f0e-4c55-9a43-3c1d2f9f6b10";
+        const fake = scriptedDb([
+            { table: "playbooks", data: [{ id: playbookId, org_id: FIRM }] },
+            organizations,
+        ]);
+        expect(
+            await findNewAttachmentsOutsideWorkspace(fake.db, {
+                messages: [
+                    { playbook: { id: playbookId } },
+                    { playbook: { id: "not-a-uuid" } },
+                ],
+                chatId: null,
+                orgId: null,
+            }),
+        ).toEqual([playbookId]);
+        expect(fake.calls[0].filters).toEqual([["in", "id", [playbookId]]]);
+        fake.done();
+    });
+
+    it("refuses what a checked conversation already holds, from its own table", async () => {
+        const fake = scriptedDb([
+            { table: "word_chat_messages", data: [{ files: [firmFile] }] },
+            { table: "documents", data: [doc("firm-file", { org_id: FIRM })] },
+            organizations,
+        ]);
+        expect(
+            await findNewAttachmentsOutsideWorkspace(fake.db, {
+                messages: [],
+                chatId: "word-chat",
+                orgId: null,
+                messagesTable: "word_chat_messages",
+                storedHistory: "checked",
+            }),
+        ).toEqual(["firm-file"]);
+        fake.done();
+    });
+
+    it("throws rather than wave a conversation through when its history cannot be read", async () => {
+        const fake = scriptedDb([
+            { table: "word_chat_messages", error: { message: "offline" } },
+        ]);
+        await expect(
+            findNewAttachmentsOutsideWorkspace(fake.db, {
+                messages: [],
+                chatId: "word-chat",
+                orgId: null,
+                messagesTable: "word_chat_messages",
+                storedHistory: "checked",
+            }),
+        ).rejects.toThrow("Failed to read the chat's attachments");
     });
 });

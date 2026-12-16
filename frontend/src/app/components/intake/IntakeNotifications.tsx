@@ -124,7 +124,6 @@ export function IntakeNotifications() {
             ? [
                 {
                   label: action.label,
-                  tone: "blue",
                   onClick: () => navigate.push(action.href),
                 },
               ]

@@ -40,7 +40,7 @@ In scope:
   rule.
 
 Out of scope for the first version:
-- Preprocessing and its readiness check. These depend on the workflow or
+- Preprocessing and its readiness check. These depend on the skill or
   playbook of the chosen rule and stay as they are; the agent only queues
   them, as `processInbound` does today.
 - Lawyers' messages and MikeGC's own messages, which never run the agent.
