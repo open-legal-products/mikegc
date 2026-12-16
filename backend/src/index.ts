@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
+import { TS_WORKER_THREAD_EXEC_ARGV } from "./workerThreadExecArgv";
 import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
 import { preloadPiModelLayer } from "./lib/llm/pi/load";
@@ -92,7 +93,7 @@ let shuttingDown = false;
 
 function spawnWorkerThread(role: WorkerRole): void {
   // In dev (tsx) this file is .ts and the thread entry must be too, loaded
-  // through tsx's CJS require hook; in prod both are compiled .js in dist.
+  // through tsx's hooks; in prod both are compiled .js in dist.
   const isTs = __filename.endsWith(".ts");
   const entry = path.join(
     __dirname,
@@ -101,7 +102,7 @@ function spawnWorkerThread(role: WorkerRole): void {
   // Compiled mode inherits the parent's flags, including --enable-source-maps.
   // Explicit process.execArgv would reject V8 flags such as --max-old-space-size.
   const workerThread = new ThreadWorker(entry, {
-    ...(isTs ? { execArgv: ["--require", "tsx/cjs"] } : {}),
+    ...(isTs ? { execArgv: [...TS_WORKER_THREAD_EXEC_ARGV] } : {}),
     workerData: { role },
   });
   workerThreads.set(role, workerThread);
