@@ -119,7 +119,7 @@ uploadSessionsRouter.post(
       if (error instanceof UploadSessionValidationError) {
         return void res
           .status(error.status)
-          .json({ code: error.code, detail: error.message });
+          .json({ code: error.code, detail: error.detail });
       }
       throw error;
     }

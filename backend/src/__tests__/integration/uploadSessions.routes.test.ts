@@ -169,6 +169,35 @@ describe("upload session routes", () => {
     expect(mocks.getSignedUploadUrl).not.toHaveBeenCalled();
   });
 
+  it("refuses an empty file by name, without the validator's text", async () => {
+    const requestBody = manifest();
+    requestBody.files[0].size_bytes = 0;
+
+    const response = await request(app)
+      .post("/upload-sessions")
+      .send(requestBody);
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      code: "upload_file_empty",
+      detail: "contract-0.pdf is empty. Choose a file that has content.",
+    });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.getSignedUploadUrl).not.toHaveBeenCalled();
+  });
+
+  it("answers a malformed manifest with a fixed sentence", async () => {
+    const response = await request(app)
+      .post("/upload-sessions")
+      .send({ ...manifest(), destination: { scope: "project", project_id: "x" } });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      code: "invalid_upload_session",
+      detail: "This upload could not be started. Refresh the page and try again.",
+    });
+  });
+
   it("blocks a concurrent upload that targets the same mutable item", async () => {
     mocks.rpc.mockResolvedValue({ error: { message: "upload_target_busy" } });
 

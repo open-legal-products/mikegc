@@ -109,6 +109,12 @@ const UPLOAD_FILE_CONTENT_MESSAGES: Record<
         filenames.length === 1
             ? `${filenames[0]} is not a valid DOCX file.`
             : `${filenames.join(", ")} are not valid DOCX files.`,
+    // Zero bytes: nothing to store or read. The client stops these before
+    // a session is opened, and the server refuses them with the same code.
+    upload_file_empty: (filenames) =>
+        filenames.length === 1
+            ? `${filenames[0]} is empty. Choose a file that has content.`
+            : `${filenames.join(", ")} are empty. Choose files that have content.`,
     // Well formed, but past the parser's time or memory budget; the same
     // bytes would hit the same budget again.
     document_too_large: (filenames) =>
@@ -432,13 +438,21 @@ export async function uploadFilesWithSessionCore<T>(args: {
     const outcomes = new Map<string, UploadOutcome<T>>();
     const eligible: ResolvedInput[] = [];
     for (const input of inputs) {
-        if (input.file.size > MAX_UPLOAD_FILE_BYTES) {
+        // A file the server would refuse by size (over the ceiling, or
+        // empty) never opens a session, and does not fail the rest.
+        const sizeCode =
+            input.file.size > MAX_UPLOAD_FILE_BYTES
+                ? "upload_file_too_large"
+                : input.file.size === 0
+                  ? "upload_file_empty"
+                  : null;
+        if (sizeCode) {
             const outcome: UploadOutcome<T> = {
                 clientId: input.clientId,
                 filename: input.file.name,
                 status: "error",
                 result: null,
-                errorCode: "upload_file_too_large",
+                errorCode: sizeCode,
             };
             outcomes.set(input.clientId, outcome);
             reportProgress(outcome);

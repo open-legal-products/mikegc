@@ -777,6 +777,56 @@ describe("direct upload sessions", () => {
         );
     });
 
+    it("fails only the empty file, names it, and uploads the rest", async () => {
+        const server = installSuccessfulSessionServer();
+
+        const outcomes = await uploadFilesWithSession<{ id: string }>({
+            purpose: "document_create",
+            destination: { scope: "standalone" },
+            files: [
+                { file: new File([], "blank.pdf") },
+                { file: new File(["pdf"], "small.pdf") },
+            ],
+        });
+
+        // The empty file never reaches the server, which would refuse it.
+        expect(server.manifests).toHaveLength(1);
+        expect(server.manifests[0]!.files).toMatchObject([
+            { filename: "small.pdf" },
+        ]);
+        expect(outcomes).toMatchObject([
+            {
+                filename: "blank.pdf",
+                status: "error",
+                errorCode: "upload_file_empty",
+            },
+            { filename: "small.pdf", status: "completed" },
+        ]);
+        expect(failedUploadMessage(outcomes)).toBe(
+            "blank.pdf is empty. Choose a file that has content.",
+        );
+        // Sending the same empty bytes again cannot help.
+        expect(uploadOutcomeNeedsRetry(outcomes[0]!)).toBe(false);
+    });
+
+    it("sends nothing for a selection of only empty files", async () => {
+        const server = installSuccessfulSessionServer();
+
+        const outcomes = await uploadFilesWithSession<{ id: string }>({
+            purpose: "document_create",
+            destination: { scope: "standalone" },
+            files: [
+                { file: new File([], "blank.pdf") },
+                { file: new File([], "blank.docx") },
+            ],
+        });
+
+        expect(server.manifests).toHaveLength(0);
+        expect(failedUploadMessage(outcomes)).toBe(
+            "blank.pdf, blank.docx are empty. Choose files that have content.",
+        );
+    });
+
     it("sends the storage PUT without credentials or an Authorization header", async () => {
         const server = installSuccessfulSessionServer();
 
@@ -1034,6 +1084,38 @@ describe("direct upload sessions", () => {
                 },
             ],
         });
+    });
+
+    it("names an empty file in a single-file upload instead of sending it", async () => {
+        const server = installSuccessfulSessionServer();
+
+        const error = await uploadStandaloneDocument(
+            new File([], "blank.docx"),
+        ).catch((caught: unknown) => caught);
+
+        expect(server.manifests).toHaveLength(0);
+        expect(error).toBeInstanceOf(UploadBatchError);
+        expect(error).toMatchObject({
+            message: "blank.docx is empty. Choose a file that has content.",
+            userVisible: true,
+            kind: "validation",
+            retryable: false,
+        });
+    });
+
+    it("keeps an empty file out of a Word add-in upload too", async () => {
+        const server = installSuccessfulSessionServer();
+        configureMikeApiClient({ baseUrl: "https://word-api.test", getAuthHeaders: async () => ({}), fetchImpl: (input, init) => fetchMock(String(input).replace("https://word-api.test", "/api"), init) });
+
+        const outcomes = await uploadWordDocuments([new File([], "blank.pdf")]);
+
+        expect(server.manifests).toHaveLength(0);
+        expect(outcomes).toMatchObject([
+            { filename: "blank.pdf", status: "error", errorCode: "upload_file_empty" },
+        ]);
+        expect(failedUploadMessage(outcomes)).toBe(
+            "blank.pdf is empty. Choose a file that has content.",
+        );
     });
 
     it("adds a session-uploaded document to a tabular review", async () => {
