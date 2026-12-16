@@ -755,7 +755,8 @@ Apply both before starting the new build. Jobs queued as `intake.inbound` or
 `intake.agent`: let the queue drain before upgrading.
 
 `INTAKE_GMAIL_SERVICE_ACCOUNT_KEY` (a Google service account's JSON key) is
-optional: it serves Gmail mailboxes whose organization didn't paste its own
+optional, and only the API and the worker are started with it
+([Secrets by role](deployment.md#secrets-by-role)): it serves Gmail mailboxes whose organization didn't paste its own
 key, but only the mailboxes `INTAKE_GMAIL_SHARED_MAILBOXES` grants that
 organization. Domain-wide delegation lets the shared account act as any user
 in the delegating domain, so without this list any organization's admin could
