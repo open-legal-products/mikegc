@@ -302,6 +302,20 @@ describe("recording an email", () => {
     expect(mocks.stream).not.toHaveBeenCalled();
     expect(memory.rows("intake_requests")).toEqual([]);
   });
+  it("queues a PDF rendition for a legacy Word attachment, as for uploads", async () => {
+    const payload = emailPayload();
+    payload.attachments[0] = { ...payload.attachments[0]!, name: "nda.doc", file_type: "doc" };
+    setup({ payload });
+    await expect(handleIntakeAgent(memory.db, job())).resolves.toMatchObject({ request_id: inboundId });
+    const documentId = memory.rows("documents")[0]!.id as string;
+    expect(mocks.enqueueConversion).toHaveBeenCalledWith(expect.objectContaining({
+      documentId,
+      storagePath: `documents/intake-${org}/${documentId}/source.doc`,
+      fileType: "doc",
+      pdfKey: `converted-pdfs/intake-${org}/${documentId}.pdf`,
+      finalizeDocumentStatus: false,
+    }));
+  });
   it("records MikeGC's triaged request with the relevant documents, then forgets the message", async () => {
     setup({ payload: emailPayload() });
     await expect(handleIntakeAgent(memory.db, job())).resolves.toEqual({
@@ -347,14 +361,8 @@ describe("recording an email", () => {
       file_type: "docx",
       size_bytes: 4,
     }));
-    // The viewer opens Word files from a PDF rendition, made as for uploads.
-    expect(mocks.enqueueConversion).toHaveBeenCalledWith(expect.objectContaining({
-      documentId,
-      storagePath: key,
-      fileType: "docx",
-      pdfKey: `converted-pdfs/intake-${org}/${documentId}.pdf`,
-      finalizeDocumentStatus: false,
-    }));
+    // The viewer renders a .docx from its own bytes, so no rendition is made.
+    expect(mocks.enqueueConversion).not.toHaveBeenCalled();
     expect(row()).toMatchObject({ status: "done", payload: null, error: null, request_id: inboundId });
     expect(mocks.enqueueDbJob).toHaveBeenCalledWith(memory.db, expect.objectContaining({
       kind: "storage.cleanup",
