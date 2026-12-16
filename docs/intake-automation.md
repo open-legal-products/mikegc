@@ -790,7 +790,10 @@ limited per organization's webhook URL instead, 600 a minute by default
 (`RATE_LIMIT_SLACK_WEBHOOK_MAX`, `RATE_LIMIT_TEAMS_WEBHOOK_MAX`,
 `RATE_LIMIT_GRAPH_WEBHOOK_MAX`). One sending address is also held to 3,000 a
 minute across all of those URLs together (`RATE_LIMIT_CHANNEL_WEBHOOK_IP_MAX`),
-so a client can't get around the per-URL limit by rotating URLs.
+so a client can't get around the per-URL limit by rotating URLs. A delivery
+that is refused (a bad signature, token or client state) counts only against
+that per-address limit, never against the URL's own, so someone who learns a
+webhook URL can't use up its budget.
 
 Every webhook must reach the API over public HTTPS. The frontend's `/api`
 gateway forwards them unchanged, including Slack's signature headers and the

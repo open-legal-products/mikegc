@@ -144,6 +144,12 @@ const channelWebhookLimiter = (channel: "slack" | "teams" | "graph") =>
     max: envInt(`RATE_LIMIT_${channel.toUpperCase()}_WEBHOOK_MAX`, 600),
     message: "Too many webhook deliveries. Please try again later.",
     keyGenerator: (req) => `${channel}:${req.params.webhookId ?? ""}`,
+    // The key is an ID from the URL and the count is taken before the
+    // handler checks the signature, token or client state. A delivery it
+    // refuses must not count, or anyone who learns a URL could fill its
+    // budget and have the service's own deliveries turned away. Refused
+    // deliveries are still bounded per address, just below.
+    skipFailedRequests: true,
   });
 // Those per-URL budgets key on an ID from the URL, which a sender could
 // rotate, so the channel webhooks also share one per-address ceiling, well
@@ -188,6 +194,11 @@ const chatCreateLimiter = makeLimiter({
 const intakeSubmitLimiter = makeLimiter({
   windowMs: minutes(1),
   max: 30,
+  // As for exportLimiter below: this runs before the router's requireAuth,
+  // so a request that is refused (no session, no access to the
+  // organization, an invalid form) would otherwise spend the submissions of
+  // everyone behind the same address. The shared budget still counts it.
+  skipFailedRequests: true,
 });
 // The notification claim is out of the shared budget, so this bounds callers
 // it turns away (no or a bad session, each a token check) per address before
