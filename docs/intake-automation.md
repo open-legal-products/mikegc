@@ -381,7 +381,11 @@ and 25 MB each. Anything else, or anything over those limits, is listed at the
 end of the request's description so a reviewer can ask for it. A file shared
 in Slack or Teams that MikeGC can't fetch (larger than the channel said, or
 in Teams without document access) is named in a MikeGC note on the request
-instead, as not attached. Images
+instead, as not attached. So is a file that is not what its name says: a
+`.docx` must be a Word package the isolated parser accepts, within the upload
+limit once unpacked, and a `.pdf` must begin as a PDF, the checks an upload
+gets. Such a file is not stored. Preprocessing reads a Word document's text
+in the isolated parser, not in the job worker. Images
 embedded in an email's body, such as signature logos, are left out without
 being listed. Accepted documents become the request's documents, like ones a
 member uploads, and every member can open them: Word and PowerPoint files are

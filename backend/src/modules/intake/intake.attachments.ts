@@ -8,6 +8,10 @@ import {
   documentSuffix,
   shouldConvertToPdf,
 } from "../../lib/documentTypes";
+import { ExtractionParseError } from "../../lib/extraction/failure";
+import { withBackgroundExtraction } from "../../lib/extraction/isolated";
+import { ExtractionLimitError, isAllocationFailure } from "../../lib/extraction/limits";
+import { hasPdfHeader } from "../../lib/pdfSignature";
 import { enqueueConversion } from "../../lib/queue/conversionQueue";
 import { safeError } from "../../lib/safeError";
 import {
@@ -90,11 +94,43 @@ export function channelAttachments(
 }
 
 /**
+ * Whether an attachment's bytes are the kind of file its name says, by the
+ * checks an upload gets before it is kept (uploads.processing.ts): a .docx is
+ * a Word package the isolated parser accepts, with a main document inside the
+ * upload limit once inflated, and a .pdf starts as a PDF. The name is its
+ * sender's, and a Word document is later read on the worker for
+ * preprocessing and tracked changes, so one that fails is never stored.
+ *
+ * A parser that is busy or failed for its own reasons throws, and the job
+ * tries again: that says nothing about the file.
+ */
+async function bytesMatchType(fileType: string, bytes: ArrayBuffer): Promise<boolean> {
+  if (fileType === "pdf") return hasPdfHeader(bytes);
+  if (fileType !== "docx") return true;
+  try {
+    const result = await withBackgroundExtraction({}, (extract) =>
+      extract("validateDocxPackage", bytes),
+    );
+    return result.valid;
+  } catch (error) {
+    if (
+      error instanceof ExtractionLimitError ||
+      error instanceof ExtractionParseError ||
+      isAllocationFailure(error)
+    )
+      return false;
+    throw error;
+  }
+}
+
+/**
  * Make one attachment MikeGC's document on the request, as an upload is
- * made: linked before any bytes are written, so it never belongs to no
- * request, then given its version and marked ready. A Word or PowerPoint file
- * is queued for the PDF rendition the viewer opens. A reply's files are
- * linked to the reply. Returns false when the request is gone.
+ * made: checked to be the file its name says, linked before any bytes are
+ * written, so it never belongs to no request, then given its version and
+ * marked ready. A Word or PowerPoint file is queued for the PDF rendition the
+ * viewer opens. A reply's files are linked to the reply. Returns false when
+ * the request is gone, and "unreadable" for a file that is not what its name
+ * says, which is not kept.
  */
 export async function addDocument(
   db: Db,
@@ -107,9 +143,10 @@ export async function addDocument(
     bytes: ArrayBuffer;
     messageId?: string | null;
   },
-): Promise<boolean> {
+): Promise<boolean | "unreadable"> {
   const { orgId, entry } = args;
   const documentId = entry.document_id;
+  if (!(await bytesMatchType(args.fileType, args.bytes))) return "unreadable";
   const { data: inserted, error: insertError } = await db
     .from("documents")
     .upsert(
@@ -291,6 +328,12 @@ export async function addDocuments(
     });
     if (!added) return false;
     entry.done = true;
+    // Not the file its name says: named on the request, like one that
+    // couldn't be fetched.
+    if (added === "unreadable") {
+      entry.dropped = "unreadable";
+      dropped.push({ name: candidate.name, reason: "unreadable" });
+    }
     await args.save();
   }
   return dropped;

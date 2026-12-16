@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { automatedIntakeRpc, memoryDb, type MemoryDb } from "./memoryDb";
 
 const mocks = vi.hoisted(() => ({
@@ -54,6 +54,7 @@ vi.mock("../intake.outlook", async (importOriginal) => {
   return { ...actual, outlookAdapter: { ...actual.outlookAdapter, deliver: mocks.outlookDeliver } };
 });
 import { NonRetryableJobError } from "../../../lib/dbq/runner";
+import { docxBytes, pdfBytes } from "./attachmentFixtures";
 import { recordCall, replyCall, ruleCall, scripted, type ScriptedCall } from "./agentScript";
 import type { DbJob } from "../../../lib/dbq/types";
 import { encryptString } from "../../../lib/mcp/client";
@@ -72,6 +73,10 @@ const pat = "00000000-0000-4000-8000-000000000004";
 const outsider = "00000000-0000-4000-8000-000000000009";
 const inboundId = "00000000-0000-4000-8000-0000000000e1";
 const env = { ...process.env };
+let docx: ArrayBuffer;
+beforeAll(async () => {
+  docx = await docxBytes();
+});
 let memory: MemoryDb;
 let slackCalls: { method: string; params: Record<string, string> }[];
 let slackReplies: Record<string, unknown>;
@@ -240,7 +245,7 @@ function stubSlack(overrides: Record<string, (params: Record<string, string>) =>
     vi.fn(async (url: string | URL, init?: RequestInit) => {
       const target = String(url);
       if (target.startsWith("https://files.slack.com/"))
-        return new Response(new Uint8Array([37, 80, 68, 70]));
+        return new Response(new Uint8Array([37, 80, 68, 70, 45]));
       const method = target.replace("https://slack.com/api/", "");
       const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? "")));
       slackCalls.push({ method, params });
@@ -260,7 +265,11 @@ beforeEach(() => {
     data: { id: version.id },
     error: null,
   }));
-  mocks.downloadFile.mockResolvedValue(new Uint8Array([1, 2, 3, 4]).buffer);
+  // Staged attachments are kept only if they are the files their names say:
+  // the first is nda.docx, the second logo.pdf.
+  mocks.downloadFile.mockImplementation(async (key: string) =>
+    key.endsWith("/0") ? docx : pdfBytes(),
+  );
   mocks.uploadFile.mockResolvedValue(undefined);
   mocks.enqueueConversion.mockResolvedValue(undefined);
   mocks.deleteFile.mockResolvedValue(undefined);
@@ -359,7 +368,7 @@ describe("recording an email", () => {
       pdf_storage_path: null,
       filename: "nda.docx",
       file_type: "docx",
-      size_bytes: 4,
+      size_bytes: docx.byteLength,
     }));
     // The viewer renders a .docx from its own bytes, so no rendition is made.
     expect(mocks.enqueueConversion).not.toHaveBeenCalled();

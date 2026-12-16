@@ -22,7 +22,8 @@ import type { AutomationRow } from "../intake.settingsRow";
 const org = "00000000-0000-4000-8000-000000000001";
 const requestId = "00000000-0000-4000-8000-000000000002";
 const env = { ...process.env };
-const bytes = new Uint8Array([37, 80, 68, 70]).buffer;
+// "%PDF-": the attachment is kept only if it starts as a PDF does.
+const bytes = new Uint8Array([37, 80, 68, 70, 45]).buffer;
 let memory: MemoryDb;
 let storage: Map<string, ArrayBuffer>;
 let attachmentRead: Mock<() => Promise<Buffer | null>>;
@@ -35,7 +36,7 @@ const mail = (): ReadMail => ({
   from: { name: "Jane Business", email: "jane@acme.test" }, to: ["intake@firm.test"], cc: [],
   subject: "Re: NDA", date: "2026-11-04T09:00:00.000Z", text: "Here is the agreement.",
   newText: "Here is the agreement.", isDraft: false,
-  attachments: [{ name: "agreement.pdf", size: 4, contentType: "application/pdf", inline: false, read: attachmentRead }],
+  attachments: [{ name: "agreement.pdf", size: 5, contentType: "application/pdf", inline: false, read: attachmentRead }],
 });
 
 beforeEach(() => {
@@ -67,7 +68,7 @@ async function importReply() {
   await handleIntakeAgent(memory.db, job);
   expect(row).toMatchObject({ status: "done", payload: null });
   const [version] = memory.rows("document_versions");
-  expect(version).toMatchObject({ filename: "agreement.pdf", file_type: "pdf", size_bytes: 4 });
+  expect(version).toMatchObject({ filename: "agreement.pdf", file_type: "pdf", size_bytes: 5 });
   expect(storage.get(String(version!.storage_path))).toEqual(bytes);
   expect(memory.rows("documents")).toEqual([expect.objectContaining({ id: version!.document_id, status: "ready" })]);
   expect(memory.rows("intake_request_documents")).toEqual([expect.objectContaining({ document_id: version!.document_id, message_id: memory.rows("intake_messages")[0]!.id })]);
