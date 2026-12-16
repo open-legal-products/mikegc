@@ -69,10 +69,10 @@ export async function intakeRpc<T>(
 
 /** The model's JSON object: fences stripped, the outer braces, repaired. */
 export function parseModelJson(raw: string): Record<string, unknown> | null {
-  const cleaned = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "");
+  // The closing fence is cut by position: /\s*```$/ is tried again from every
+  // space of a long run the model wrote anywhere before the end.
+  const opened = raw.trim().replace(/^```(?:json)?\s*/i, "");
+  const cleaned = opened.endsWith("```") ? opened.slice(0, -3).trimEnd() : opened;
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
   if (start < 0 || end <= start) return null;

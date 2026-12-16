@@ -115,6 +115,23 @@ export function senderAuthenticated(
   return false;
 }
 
+/**
+ * `value` without the characters `drop` accepts at its ends: one walk in
+ * from each end. (A pattern such as /x+$/ on a header is tried again from
+ * every x of a long run that is not at the end.)
+ */
+function trimEnds(
+  value: string,
+  drop: (c: string) => boolean,
+  ends: "both" | "end" = "both",
+): string {
+  let end = value.length;
+  while (end > 0 && drop(value[end - 1]!)) end--;
+  let start = 0;
+  if (ends === "both") while (start < end && drop(value[start]!)) start++;
+  return value.slice(start, end);
+}
+
 /** Addresses in a header such as To or Cc, lowercased. */
 export function addressList(value: string | null): string[] {
   if (!value) return [];
@@ -126,7 +143,7 @@ export function addressList(value: string | null): string[] {
   const found = new Set<string>();
   for (const [token] of value.matchAll(/[^\s<>,;"']+/g)) {
     if (!token.slice(1, -1).includes("@")) continue;
-    found.add(token.toLowerCase().replace(/[.)]+$/, ""));
+    found.add(trimEnds(token.toLowerCase(), (c) => c === "." || c === ")", "end"));
     if (found.size === 50) break;
   }
   return [...found];
@@ -193,10 +210,10 @@ export function parseMailbox(value: string | null): {
   const email = mailbox?.email ?? null;
   // The display name is what comes before the address; angle brackets left
   // in it are dropped one by one, so no markup survives.
-  const name = (mailbox?.name ? value.slice(...mailbox.name) : value)
-    .replace(/[<>]/g, "")
-    .replace(/^["'\s]+|["'\s]+$/g, "")
-    .trim();
+  const name = trimEnds(
+    (mailbox?.name ? value.slice(...mailbox.name) : value).replace(/[<>]/g, ""),
+    (c) => c === '"' || c === "'" || /\s/.test(c),
+  );
   const normalized = email?.trim().toLowerCase() ?? null;
   return {
     email: normalized && /^[^@\s]+@[^@\s]+$/.test(normalized) && normalized.length <= 320 ? normalized : null,

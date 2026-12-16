@@ -256,7 +256,8 @@ async function slackMessage(
       .map((m) => ({
         user: m.user ?? null,
         ts: m.ts,
-        text: cleanText(m.text ?? ""),
+        // As the mention itself was cut when it arrived.
+        text: clip(cleanText(m.text ?? ""), MAX_MESSAGE_CHARS),
         files: slackFileRefs(m.files),
       }))
       .filter((m) => m.text.trim() || m.files.length);

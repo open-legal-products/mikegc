@@ -505,7 +505,9 @@ export async function downloadSlackFile(
   return bytes.buffer;
 }
 
-const MENTION = /<@([UW][A-Z0-9]{1,30})(?:\|[^>]*)?>/g;
+// A label stops at the next "<" as well as at ">", as slackTextToPlain reads
+// it: "[^>]*" ran to the end of the text from every "<@U1|" never closed.
+const MENTION = /<@([UW][A-Z0-9]{1,30})(?:\|[^<>]*)?>/g;
 
 /** The people a message mentions, by Slack user ID. */
 export function mentionedUsers(value: string): string[] {
