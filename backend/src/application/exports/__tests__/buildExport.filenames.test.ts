@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import type { ExportBuildRequest } from "../exportContracts";
@@ -5,15 +7,19 @@ import type { ExportBuildRequest } from "../exportContracts";
 const { filenames, deniedIds, download, upload } = vi.hoisted(() => ({
     filenames: new Map<string, { filename: string | null; version_number?: number; source?: string }>(),
     deniedIds: new Set<string>(),
-    download: vi.fn<(key: string) => Promise<ArrayBuffer>>(),
-    upload: vi.fn<(key: string, bytes: ArrayBuffer, contentType: string) => Promise<void>>(),
+    download: vi.fn<(key: string) => Readable>(),
+    upload: vi.fn<(key: string, bytes: Buffer, contentType: string) => Promise<void>>(),
 }));
 
 // Keep the queued ZIP builder real; replace its I/O and unrelated export paths.
 vi.mock("../../../lib/storage", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../lib/storage")>()),
-    downloadFile: download,
-    uploadFile: upload,
+    headFile: async () => ({ size: 1, etag: null, contentType: null }),
+    createFileReadStream: download,
+    // The archive is streamed to a temporary file; read it back before
+    // cleanup removes it so each attempt's bytes can be inspected.
+    uploadFileFromPath: async (key: string, path: string, contentType: string) =>
+        upload(key, await readFile(path), contentType),
 }));
 vi.mock("../../../lib/access", () => ({
     createDocumentAccessChecker: () => async (doc: { id: string }) => ({ ok: !deniedIds.has(doc.id) }),
@@ -59,7 +65,7 @@ const db = {
 beforeEach(() => {
     filenames.clear();
     deniedIds.clear();
-    download.mockReset().mockImplementation(async key => Uint8Array.from(Buffer.from(`original bytes for ${key}`)).buffer);
+    download.mockReset().mockImplementation(key => Readable.from([Buffer.from(`original bytes for ${key}`)]));
     upload.mockReset().mockResolvedValue(undefined);
 });
 
@@ -126,7 +132,10 @@ describe("queued document ZIP filenames", () => {
     });
 
     it("does not publish a partial archive when an accessible source read fails", async () => {
-        download.mockRejectedValueOnce(new Error("synthetic storage failure"));
+        download.mockImplementationOnce(() => Readable.from((async function* () {
+            yield* [];
+            throw new Error("synthetic storage failure");
+        })()));
 
         await expect(buildExport(db as never, job)).rejects.toThrow("synthetic storage failure");
         expect(upload).not.toHaveBeenCalled();

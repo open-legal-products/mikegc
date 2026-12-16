@@ -1378,3 +1378,9 @@ export type ApiKeyUsage = {
   /** Empty in Personal and for a plain member. */
   by_member: ApiKeyUsageMemberRow[];
 };
+
+/** Serialized status returned by the authenticated durable-export endpoint. */
+export type UserExportStatus =
+  | { status: "pending" }
+  | { status: "failed"; reason?: "size_limit" }
+  | { status: "done"; filename: string | null };
