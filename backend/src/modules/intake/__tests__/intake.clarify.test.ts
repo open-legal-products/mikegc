@@ -142,7 +142,10 @@ describe("the readiness check's prompt", () => {
       skill: { name: "Lease review", instructions: "Needs the lease and the landlord's name." },
       playbook: null,
     });
-    expect(user).toContain("SKILL: Lease review\nNeeds the lease and the landlord's name.");
+    // Between markers of its own: a skill's text may be a colleague's.
+    expect(user).toMatch(
+      /SKILL ([0-9a-f]{16}) BEGIN\nLease review\nNeeds the lease and the landlord's name\.\nSKILL \1 END\nDATA \1 BEGIN/,
+    );
     expect(user).toContain("(The request has no readable documents.)");
   });
 });

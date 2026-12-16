@@ -624,7 +624,9 @@ export async function runToolCalls(
         userId,
         orgId: await teamOrgIdOf(db, options.orgId),
         // A sibling can read a skill while a connection is opening.
-        get forceWriteApproval() { return skillStore?.sharedSkillUsed; },
+        get forceWriteApproval() {
+          return skillStore?.sharedSkillUsed || skillStore?.outsideContent;
+        },
       };
       const plan = await planConnectorToolCall(
         connectorOwner,

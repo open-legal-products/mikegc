@@ -63,6 +63,8 @@ const {
         // the eq/not/order/limit chain genuinely applied (a mini query
         // engine), so tests can prove which assistant row a query picks.
         assistantMessageRows: null as Record<string, unknown>[] | null,
+        // The intake request the chat row says it works on.
+        chatIntakeRequestId: null as string | null,
     },
 }));
 
@@ -81,6 +83,17 @@ vi.mock("../../modules/chat/chat.title", async (importOriginal) => ({
 vi.mock("../../lib/llm/providers", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../lib/llm/providers")>()),
     streamWithProvider: (...args: unknown[]) => streamWithProvider(...args),
+}));
+
+// The request is read through intake's own access check; here its reader can
+// no longer open it, which leaves the chat linked and the brief empty.
+vi.mock("../../modules/intake/intake.service", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../modules/intake/intake.service")>()),
+    intakeChatBrief: vi.fn(async () => ({
+        ok: false,
+        kind: "not_found",
+        detail: "Request not found.",
+    })),
 }));
 
 vi.mock("../../lib/mcpConnectors", async (importOriginal) => ({
@@ -129,6 +142,7 @@ function makeQuery(table: string) {
             title: null,
             user_id: "u1",
             project_id: null,
+            intake_request_id: dbControl.chatIntakeRequestId,
         },
         error: null,
     };
@@ -476,11 +490,29 @@ describe("POST /chat — streaming endpoint", () => {
         dbControl.wordChatMissing = false;
         dbControl.failContentGrantLookup = false;
         dbControl.assistantMessageRows = null;
+        dbControl.chatIntakeRequestId = null;
         runLLMStream.mockResolvedValue({
             fullText: "hi there",
             events: [],
             citations: [],
         });
+    });
+
+    // The requester's words and files come from outside the workspace, so a
+    // connector write in a chat that works on a request waits for the user
+    // (see guardIntakeChatWrites). The mark rides on the turn's skill store.
+    it.each([
+        ["a chat that works on an intake request", "request-1", true],
+        ["any other chat", null, undefined],
+    ])("marks the turn of %s for connector write approval", async (_name, linked, marked) => {
+        dbControl.chatIntakeRequestId = linked;
+        const res = await request(app)
+            .post("/chat")
+            .set("Authorization", "Bearer test")
+            .send({ ...VALID_BODY, chat_id: "chat-1" });
+        expect(res.status).toBe(200);
+        expect(runLLMStream).toHaveBeenCalledTimes(1);
+        expect(runLLMStream.mock.calls[0]![0].skillStore.outsideContent).toBe(marked);
     });
 
     it("streams SSE with a chat_id event on the happy path", async () => {

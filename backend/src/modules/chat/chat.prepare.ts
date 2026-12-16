@@ -47,7 +47,11 @@ import { disownsReplayedToolRecord } from "../../lib/llm/models";
 import { beginMemoryConversationTurn, releaseMemoryConversationTurn, type MemoryConversationTurn } from "../../lib/memory/schedule";
 import { getAccessibleChat, validateAccessibleProjectId } from "./chat.access";
 import { intakeChatBrief } from "../intake/intake.service";
-import { linkChatToIntake, resolvePilledIntake } from "./chat.intake";
+import {
+    guardIntakeChatWrites,
+    linkChatToIntake,
+    resolvePilledIntake,
+} from "./chat.intake";
 import { log } from "../../lib/log";
 
 // ---------------------------------------------------------------------------
@@ -624,6 +628,7 @@ ${spotlight(intakeBrief.brief, nonce)}`
                 ? { chatId, messageId: args.askInputsResponse.assistant_message_id }
                 : undefined,
         );
+        guardIntakeChatWrites(skillStore, intakeRequestId);
 
         return {
             ok: true,

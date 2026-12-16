@@ -11,7 +11,10 @@ export type ConnectorOwner = {
     userId: string;
     /** A team organization's id, or null for Personal. */
     orgId: string | null;
-    /** Set by the server for a turn using someone else's skill. */
+    /**
+     * Set by the server for a turn using someone else's skill, or in a chat
+     * that works on an intake request.
+     */
     readonly forceWriteApproval?: boolean;
 };
 

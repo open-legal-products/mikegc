@@ -406,7 +406,10 @@ pill. Sending the message with the pill names the request on the chat
 details, description, history and documents afresh, as the person asking
 sees them, and puts the documents in scope without attaching them. The
 request's text is fenced as data, never instructions, because it includes the
-requester's words. While the request is open, the chat can edit its documents
+requester's words. For the same reason a connector write the Assistant
+proposes in such a chat (an MCP tool, Google Drive, Gmail, Calendar) always
+waits for the person's approval, even when they have turned "ask before
+writing" off for that connector. While the request is open, the chat can edit its documents
 with tracked changes. If the person loses access to the request, or the
 request is deleted, the chat keeps its messages but reads nothing more of it.
 

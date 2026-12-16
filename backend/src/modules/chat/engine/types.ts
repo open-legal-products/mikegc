@@ -54,6 +54,12 @@ export type SkillStore = Map<
   selectedSkillId?: string;
   /** Shared across every batch and delegated call in one answer. */
   sharedSkillUsed?: boolean;
+  /**
+   * The chat works on an intake request, whose text and files were written
+   * outside the workspace. Connector writes wait for the user, as they do
+   * with sharedSkillUsed, and it is shared the same way.
+   */
+  outsideContent?: boolean;
 };
 
 export type DocIndex = Record<
