@@ -21,6 +21,17 @@ vi.mock("./views/EigenpalPptxRenderer", () => ({
 vi.mock("./views/EigenpalDocxRenderer", () => ({
     default: (props: DocxRendererProps) => <MockDocxRenderer {...props} />,
 }));
+vi.mock("./views/PdfView", () => ({
+    PdfView: ({ doc }: { doc: { version_id?: string | null } }) => (
+        <div data-testid="pdf-view">PDF rendition of {doc.version_id}</div>
+    ),
+}));
+vi.mock("./views/SpreadsheetView", () => ({
+    SpreadsheetView: ({ versionId }: { versionId?: string | null }) => (
+        <div data-testid="spreadsheet-view">Workbook {versionId}</div>
+    ),
+}));
+
 /** Each renderer shows the first byte of the file it was handed. */
 function MockPptxRenderer({ bytes, onReady }: PptxRendererProps) {
     useEffect(() => onReady(), [onReady]);
@@ -208,5 +219,85 @@ describe("a version whose file was replaced in place", () => {
 
         expect(await screen.findByTestId("pptx-renderer")).toHaveTextContent("Deck 1");
         expect(authenticatedFetch).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("a history that mixes file formats", () => {
+    const shown = () =>
+        ["pptx-renderer", "docx-renderer", "pdf-view", "spreadsheet-view"].filter(
+            (id) => screen.queryByTestId(id),
+        );
+
+    async function open(
+        doc: Document,
+        versions: DocumentVersion[],
+        versionId: string,
+    ) {
+        storeFile(1);
+        render(panel(doc, versions, versionId));
+        await waitFor(() => expect(shown()).toHaveLength(1));
+        return shown()[0];
+    }
+
+    const ppt = version({ id: "old", version_number: 1, filename: "deck.ppt", file_type: "ppt" });
+    const pptx = version({ id: "new", version_number: 2, filename: "deck.pptx", file_type: "pptx" });
+    const legacyDoc = version({ id: "old", version_number: 1, filename: "lease.doc", file_type: "doc" });
+    const docx = version({ id: "new", version_number: 2, filename: "lease.docx", file_type: "docx" });
+
+    it("opens a legacy .ppt version of a .pptx document as its PDF rendition", async () => {
+        const doc = document("deck.pptx", "pptx");
+        expect(await open(doc, [ppt, pptx], "old")).toBe("pdf-view");
+        expect(screen.getByTestId("pdf-view")).toHaveTextContent("PDF rendition of old");
+    });
+
+    it("opens the .pptx version of that document in the presentation viewer", async () => {
+        const doc = document("deck.pptx", "pptx");
+        expect(await open(doc, [ppt, pptx], "new")).toBe("pptx-renderer");
+    });
+
+    it("opens a .pptx version of a legacy .ppt document in the presentation viewer", async () => {
+        const doc = document("deck.ppt", "ppt");
+        const versions = [
+            { ...pptx, id: "old", version_number: 1 },
+            { ...ppt, id: "new", version_number: 2 },
+        ];
+        expect(await open(doc, versions, "old")).toBe("pptx-renderer");
+        cleanup();
+        expect(await open(doc, versions, "new")).toBe("pdf-view");
+    });
+
+    it("opens .doc and .docx versions of one document in their own viewers", async () => {
+        const doc = document("lease.docx", "docx");
+        expect(await open(doc, [legacyDoc, docx], "old")).toBe("pdf-view");
+        cleanup();
+        expect(await open(doc, [legacyDoc, docx], "new")).toBe("docx-renderer");
+    });
+
+    it("trusts a version's stored type when its name carries no extension", async () => {
+        // A renamed version: only the stored type says what the bytes are.
+        const doc = document("lease.docx", "docx");
+        const renamed = { ...legacyDoc, filename: "Lease as signed" };
+        expect(await open(doc, [renamed, docx], "old")).toBe("pdf-view");
+        cleanup();
+        const deck = document("deck.pptx", "pptx");
+        const renamedDeck = { ...ppt, filename: "Board deck 2019" };
+        expect(await open(deck, [renamedDeck, pptx], "old")).toBe("pdf-view");
+    });
+
+    it("does not open a presentation version of a workbook as a spreadsheet", async () => {
+        const doc = document("model.xlsx", "xlsx");
+        const versions = [
+            pptx,
+            version({ id: "sheet", version_number: 3, filename: "model.xlsx", file_type: "xlsx" }),
+        ];
+        expect(await open(doc, versions, "new")).toBe("pptx-renderer");
+        cleanup();
+        expect(await open(doc, versions, "sheet")).toBe("spreadsheet-view");
+    });
+
+    it("falls back to the document's type for a version that records neither", async () => {
+        const doc = document("deck.pptx", "pptx");
+        const bare = version({ id: "bare", filename: null });
+        expect(await open(doc, [bare], "bare")).toBe("pptx-renderer");
     });
 });

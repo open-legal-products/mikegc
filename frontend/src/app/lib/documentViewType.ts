@@ -100,6 +100,27 @@ export function resolveDocumentViewType({
 }
 
 /**
+ * The file type of one version in a document's history. A history can mix
+ * formats (a .ppt replaced by a .pptx, a .doc by a .docx), so the version's
+ * own stored type decides, then its filename's extension; the document's
+ * type, which describes the active version only, is the last resort for a
+ * version that records neither.
+ */
+export function fileTypeForVersion(
+  version: { file_type?: string | null; filename?: string | null },
+  fallback: string | null,
+): string | null {
+  const stored = version.file_type?.trim().toLowerCase();
+  if (stored && documentTypeToken(stored) !== "other") return stored;
+
+  const name = version.filename?.trim().toLowerCase() ?? "";
+  const extension = name.includes(".") ? (name.split(".").pop() ?? "") : "";
+  if (extension && documentTypeToken(extension) !== "other") return extension;
+
+  return fallback;
+}
+
+/**
  * The wire document type for a file, for a `PanelDocument` built on the
  * client. Presentations travel as "pdf", as the backend sends them, and are
  * told apart again by their title when the panel resolves its viewer.

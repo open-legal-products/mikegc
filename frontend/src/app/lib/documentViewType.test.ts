@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  fileTypeForVersion,
   resolveDocumentViewType,
   resolvePanelDocumentType,
 } from "./documentViewType";
@@ -81,5 +82,48 @@ describe("resolvePanelDocumentType", () => {
     });
     expect(resolveDocumentViewType({ filename: "deck.pptx", fileType: type }))
       .toBe("presentation");
+  });
+});
+
+describe("fileTypeForVersion", () => {
+  it.each([
+    // The version's stored type decides, whatever the active document is.
+    [{ file_type: "ppt", filename: "deck.ppt" }, "pptx", "ppt"],
+    [{ file_type: "pptx", filename: "deck.pptx" }, "ppt", "pptx"],
+    [{ file_type: "doc", filename: "Lease as signed" }, "docx", "doc"],
+    [{ file_type: " DOCX ", filename: null }, "pdf", "docx"],
+    [{ file_type: "pptx", filename: "deck.pptx" }, "xlsx", "pptx"],
+    // Older rows without a stored type: the filename's extension.
+    [{ filename: "deck.ppt" }, "pptx", "ppt"],
+    [{ filename: "deck.PPTX" }, "ppt", "pptx"],
+    [{ file_type: null, filename: "lease.doc" }, "docx", "doc"],
+    [{ filename: "lease.docx" }, "doc", "docx"],
+    [{ filename: "filing.pdf" }, "docx", "pdf"],
+    [{ filename: "model.xlsx" }, "pdf", "xlsx"],
+    // Neither names a known format: the document's type.
+    [{ file_type: "bin", filename: "notes.final" }, "pptx", "pptx"],
+    [{ filename: "pdf" }, "docx", "docx"],
+    [{ filename: null }, "pptx", "pptx"],
+    [{}, null, null],
+  ] as const)("%j with fallback %s -> %s", (version, fallback, expected) => {
+    expect(fileTypeForVersion(version, fallback)).toBe(expected);
+  });
+
+  it("keeps a legacy version out of the active document's viewer", () => {
+    const viewer = (
+      version: { file_type?: string | null; filename: string },
+      activeType: string,
+    ) =>
+      resolveDocumentViewType({
+        filename: version.filename,
+        fileType: fileTypeForVersion(version, activeType),
+      });
+    expect(viewer({ file_type: "ppt", filename: "deck.ppt" }, "pptx")).toBe("pdf");
+    expect(viewer({ filename: "deck.ppt" }, "pptx")).toBe("pdf");
+    expect(viewer({ file_type: "pptx", filename: "deck.pptx" }, "ppt")).toBe(
+      "presentation",
+    );
+    expect(viewer({ file_type: "doc", filename: "lease.doc" }, "docx")).toBe("pdf");
+    expect(viewer({ file_type: "docx", filename: "lease.docx" }, "doc")).toBe("docx");
   });
 });

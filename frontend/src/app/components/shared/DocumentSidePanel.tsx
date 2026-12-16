@@ -27,7 +27,10 @@ import { reportFault,
     UserVisibleError,
     notifyError,
 } from "@/app/lib/userFacingError";
-import { resolveDocumentViewType } from "@/app/lib/documentViewType";
+import {
+    fileTypeForVersion,
+    resolveDocumentViewType,
+} from "@/app/lib/documentViewType";
 import { textLayerNotice } from "@/app/lib/textLayerWarning";
 import { invalidateDocxBytes } from "@/app/hooks/useFetchDocxBytes";
 import {
@@ -1225,15 +1228,6 @@ function versionTitleFor(version: DocumentVersion | null) {
 function versionFilenameFor(version: DocumentVersion) {
     if (version.filename?.trim()) return version.filename.trim();
     return version.source === "upload" ? "Original" : "—";
-}
-
-function fileTypeForVersion(version: DocumentVersion, fallback: string | null) {
-    const name = version.filename?.trim().toLowerCase() ?? "";
-    if (name.endsWith(".pdf")) return "pdf";
-    if (name.endsWith(".docx")) return "docx";
-    // Not "docx": a legacy .doc is shown as its PDF rendition.
-    if (name.endsWith(".doc")) return "doc";
-    return fallback;
 }
 
 function filenameExtension(filename: string) {
