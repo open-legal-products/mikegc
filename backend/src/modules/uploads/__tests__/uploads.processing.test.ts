@@ -2004,6 +2004,113 @@ describe("upload processing", () => {
       expect(db.remaining).toHaveLength(0);
     });
 
+    // The access helpers answer "no" when a lookup fails, which is right for
+    // a request and wrong here: the worker ends the upload and deletes its
+    // bytes on a refusal. Each case fails one read the recheck depends on.
+    describe("when a permission lookup fails instead of answering", () => {
+      const timeout = { code: "57014", message: "canceling statement due to statement timeout" };
+      const colleague = "99999999-9999-4999-8999-999999999999";
+      const intakeAttachment = {
+        id: "doc", user_id: colleague, project_id: null, skill_id: null,
+        org_id: "org", library_kind: "intake_attachment",
+      };
+      const ownSkill = { id: skill.id, user_id: baseSession.user_id, org_id: null };
+      const ownProject = { id: "project", user_id: baseSession.user_id, org_id: null };
+      const projectDocument = { id: "doc", user_id: baseSession.user_id, project_id: "project" };
+
+      /** One attempt of the claimed job against a fresh set of table reads. */
+      async function attempt(tables: Record<string, QueryResult[]>, editable: QueryResult) {
+        const db = fakeDb({
+          upload_processing_jobs: Array.from({ length: 12 }, () => ({ data: job })),
+          upload_sessions: [{ data: session }],
+          upload_session_files: [{ data: baseFile }],
+          ...tables,
+        });
+        db.rpc.mockImplementation(async (name, args) => {
+          if (name === "org_private_document_access") return { data: true, error: null };
+          if (name === "intake_document_editable") return editable;
+          if (name === "create_document_version")
+            return { data: { ...args.p_version, version_number: 2 }, error: null };
+          return { data: "processing", error: null };
+        });
+        await processUploadJob(db as never, job.id, job.locked_by);
+        return db;
+      }
+      const fileUpdates = (db: ReturnType<typeof fakeDb>) => db.calls
+        .filter((call) => call.table === "upload_session_files" && call.operation === "update")
+        .map((call) => call.payload as { status?: string; error_code?: string | null });
+
+      it.each<{
+        lookup: string;
+        failing: Record<string, QueryResult[]>;
+        failingEditable?: QueryResult;
+        working: Record<string, QueryResult[]>;
+      }>([
+        {
+          lookup: "whether the intake request still allows edits",
+          failing: { documents: [{ data: intakeAttachment }] },
+          failingEditable: { data: null, error: timeout },
+          working: { documents: [{ data: intakeAttachment }] },
+        },
+        {
+          lookup: "the skill, before any bytes are copied",
+          failing: { documents: [{ data: uploadedAsset }], skills: [{ data: null, error: timeout }] },
+          working: { documents: [{ data: uploadedAsset }], skills: [{ data: ownSkill }, { data: ownSkill }] },
+        },
+        {
+          lookup: "the skill, after the file was staged",
+          failing: { documents: [{ data: uploadedAsset }], skills: [{ data: ownSkill }, { data: null, error: timeout }] },
+          working: { documents: [{ data: uploadedAsset }], skills: [{ data: ownSkill }, { data: ownSkill }] },
+        },
+        {
+          lookup: "the project",
+          failing: { documents: [{ data: projectDocument }], projects: [{ data: null, error: timeout }] },
+          working: { documents: [{ data: projectDocument }], projects: [{ data: ownProject }] },
+        },
+      ])("retries, keeping the sealed file, when it cannot read $lookup", async ({ failing, failingEditable, working }) => {
+        const first = await attempt(failing, failingEditable ?? { data: true, error: null });
+        // Not a refusal: nothing told the worker the destination changed.
+        expect(fileUpdates(first)).not.toContainEqual(
+          expect.objectContaining({ error_code: "upload_destination_changed" }),
+        );
+        expect(first.calls).toContainEqual(expect.objectContaining({
+          table: "upload_processing_jobs",
+          payload: expect.objectContaining({ status: "queued", error_code: "file_processing_failed" }),
+        }));
+        expect(first.calls).not.toContainEqual(expect.objectContaining({
+          table: "upload_processing_jobs", payload: expect.objectContaining({ status: "completed" }),
+        }));
+        expect(fileUpdates(first).at(-1)).toMatchObject({ status: "uploaded", error_code: null });
+        expect(mocks.deleteFile).not.toHaveBeenCalledWith(baseFile.sealed_storage_path);
+        expect(first.rpc).not.toHaveBeenCalledWith("create_document_version", expect.anything());
+        // The failed read is reported, so an outage is seen.
+        expect(mocks.reportError).toHaveBeenCalledOnce();
+
+        // The same job, claimed again once the database answers.
+        const retry = await attempt(working, { data: true, error: null });
+        expect(fileUpdates(retry)).toContainEqual(
+          expect.objectContaining({ status: "completed", error_code: null }),
+        );
+        expect(retry.calls).toContainEqual(expect.objectContaining({
+          table: "upload_processing_jobs",
+          payload: expect.objectContaining({ status: "completed", error_code: null }),
+        }));
+      });
+
+      it("still ends the upload when the lookup answers and the answer is no", async () => {
+        const db = await attempt({ documents: [{ data: intakeAttachment }] }, { data: false, error: null });
+        expect(fileUpdates(db)).toContainEqual(
+          expect.objectContaining({ status: "error", error_code: "upload_destination_changed" }),
+        );
+        expect(db.calls).toContainEqual(expect.objectContaining({
+          table: "upload_processing_jobs",
+          payload: expect.objectContaining({ status: "completed", error_code: "partial_failure" }),
+        }));
+        expect(mocks.copyFile).not.toHaveBeenCalled();
+        expect(mocks.reportError).not.toHaveBeenCalled();
+      });
+    });
+
     it("does not reopen a completed file even if access has since changed", async () => {
       const db = scriptedDb([
         { data: job }, { data: session }, { data: { ...baseFile, status: "completed" } }, { data: job },

@@ -52,6 +52,7 @@ import {
   uploadFileFromPath,
   versionStorageKey,
 } from "../../lib/storage";
+import { strictReads } from "../../lib/strictReads";
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { reportableServiceError } from "../../lib/serviceResult";
 import { ExtractionBusyError, ExtractionLimitError, withBackgroundExtraction } from "../../lib/extraction/isolated";
@@ -192,6 +193,12 @@ async function cleanupStagedFiles(db: Db, error: unknown) {
 // A signed session may wait in the queue while the skill is published or
 // an edit grant is revoked. Recheck before copying any bytes. A failed read
 // remains retryable, a refused destination must end this session's attempt.
+//
+// The access helpers this reaches (project, skill, organization and intake
+// lookups) answer "no" when their own read fails. Here that "no" would end
+// an accepted upload and delete its sealed file, so they are given a view
+// of the database on which a failed read throws: the job fails, keeps its
+// file and is retried, and only an answered lookup can refuse.
 async function recheckDestination(
   db: Db,
   session: UploadSessionRow,
@@ -201,7 +208,7 @@ async function recheckDestination(
     { purpose: session.purpose, destination: session.destination, files: [file] },
     session.user_id,
     session.user_email ?? undefined,
-    db,
+    strictReads(db),
   );
   if (access.ok) return access;
   if (access.kind === "internal") throw access.error;
@@ -436,7 +443,8 @@ async function prepareVersionFiles(
       : null;
   const keys = pdfPath && pdfPath !== sourcePath ? [sourcePath, pdfPath] : [sourcePath];
   if (skillId) {
-    const access = await validateSkillAssetAccess(skillId, session.user_id, session.user_email ?? undefined, db);
+    // Same rule as recheckDestination: a failed read is retried, not a refusal.
+    const access = await validateSkillAssetAccess(skillId, session.user_id, session.user_email ?? undefined, strictReads(db));
     if (!access.ok) throw new UploadDestinationChangedError(keys);
   }
   return {
