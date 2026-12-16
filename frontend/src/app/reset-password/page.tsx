@@ -48,6 +48,9 @@ const RESET_ERROR_MESSAGES = authMessages({
 function ResetPasswordContent() {
     const searchParams = useSearchParams();
     const [ready, setReady] = useState(false);
+    // Why the link itself cannot be used (no session, or a spent one). Only
+    // this replaces the form; a rejected password is an `error` shown in it.
+    const [linkError, setLinkError] = useState<string | null>(null);
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
     const [loading, setLoading] = useState(false);
@@ -68,11 +71,10 @@ function ResetPasswordContent() {
     const isVerifyingPreview = preview === "reset-verifying";
     const isUnavailablePreview = preview === "reset-unavailable";
     const displayedReady = isUnavailablePreview || ready;
-    const displayedError = isUnavailablePreview
+    const displayedLinkError = isUnavailablePreview
         ? "This password-reset link is invalid or has expired."
-        : error;
-    const resetUnavailable =
-        displayedReady && !!displayedError && !password && !confirmPassword;
+        : linkError;
+    const resetUnavailable = displayedReady && !!displayedLinkError;
     const verticallyCentered = !displayedReady || success || resetUnavailable;
 
     useEffect(() => {
@@ -83,7 +85,7 @@ function ResetPasswordContent() {
             .then((session) => {
                 if (cancelled) return;
                 if (!session) {
-                    setError(
+                    setLinkError(
                         "This password-reset link is invalid or has expired.",
                     );
                 }
@@ -99,7 +101,7 @@ function ResetPasswordContent() {
                     fallback:
                         "This password-reset link is invalid or has expired.",
                 });
-                setError(
+                setLinkError(
                     described.kind === "unauthenticated" ||
                         described.kind === "not_found" ||
                         described.kind === "validation"
@@ -219,7 +221,7 @@ function ResetPasswordContent() {
                                 Reset link unavailable
                             </h1>
                             <p className="mt-3 text-sm leading-relaxed text-gray-600">
-                                {displayedError}
+                                {displayedLinkError}
                             </p>
                             <Link
                                 href="/forgot-password"

@@ -165,6 +165,59 @@ describe("ResetPasswordPage", () => {
         );
     });
 
+    it("keeps the form after a validation error once the fields are cleared", async () => {
+        render(<ResetPasswordPage />);
+
+        const user = await submitPassword("short");
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            "Password must be at least 10 characters.",
+        );
+        await user.clear(screen.getByLabelText("New password"));
+        await user.clear(screen.getByLabelText("Confirm new password"));
+
+        expect(
+            screen.queryByRole("heading", { name: "Reset link unavailable" }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByLabelText("New password")).toBeInTheDocument();
+        expect(screen.getByRole("alert")).toHaveTextContent(
+            "Password must be at least 10 characters.",
+        );
+        expect(updateAuthPassword).not.toHaveBeenCalled();
+    });
+
+    it("keeps the form after a rejected save once the fields are cleared", async () => {
+        updateAuthPassword.mockRejectedValue(
+            Object.assign(new Error("Password is too weak"), {
+                status: 422,
+                code: "weak_password",
+            }),
+        );
+        render(<ResetPasswordPage />);
+
+        const user = await submitPassword("correct-horse-battery");
+        await screen.findByRole("alert");
+        await user.clear(screen.getByLabelText("New password"));
+        await user.clear(screen.getByLabelText("Confirm new password"));
+
+        expect(
+            screen.queryByRole("heading", { name: "Reset link unavailable" }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByLabelText("New password")).toBeInTheDocument();
+    });
+
+    it("shows the unavailable screen, not the form, when there is no session", async () => {
+        getAuthSession.mockResolvedValue(null);
+        render(<ResetPasswordPage />);
+
+        expect(
+            await screen.findByRole("heading", { name: "Reset link unavailable" }),
+        ).toBeInTheDocument();
+        expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
+        expect(
+            screen.getByRole("link", { name: "Request another link" }),
+        ).toHaveAttribute("href", "/forgot-password");
+    });
+
     it("blames the connection, not the link, when the request never lands", async () => {
         getAuthSession.mockRejectedValue(new TypeError("Failed to fetch"));
         render(<ResetPasswordPage />);
