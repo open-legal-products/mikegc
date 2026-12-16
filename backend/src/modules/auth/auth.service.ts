@@ -178,6 +178,22 @@ export function signInWithPassword(
 export const SIGNUP_PASSWORD_PATH = "/signup/password";
 
 /**
+ * The password of an account nobody has chosen one for yet: 256 random bits
+ * as 43 base64url characters, then one character of each class.
+ *
+ * Auth can be configured to require a lowercase letter, an uppercase letter,
+ * a digit and a symbol (GOTRUE_PASSWORD_REQUIRED_CHARACTERS, "Password
+ * requirements" in the Supabase dashboard). Random base64url text has a
+ * symbol ("-" or "_") only by chance, so about one value in four was refused
+ * as weak, on a form with no password field to correct. The fixed ending
+ * adds nothing to guess and takes nothing away: the strength is all in the
+ * random part. 47 bytes, under the 72 that bcrypt accepts.
+ */
+function placeholderPassword(): string {
+  return `${randomBytes(32).toString("base64url")}aA1-`;
+}
+
+/**
  * Start a sign-up for an address. Nobody chooses a password here.
  *
  * GoTrue keeps the first password of an unconfirmed account when the same
@@ -194,7 +210,7 @@ export function signUpWithEmail(
 ) {
   return client.auth.signUp({
     email,
-    password: randomBytes(32).toString("base64url"),
+    password: placeholderPassword(),
     // Sends the app back to /signup/password until one is chosen.
     options: { emailRedirectTo, data: { password_pending: true } },
   });

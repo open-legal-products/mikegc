@@ -465,7 +465,9 @@ describe("auth routes", () => {
       expect(a.email).toBe(user.email);
       expect(a.password).not.toBe(sent);
       // 32 random bytes: long enough to be unguessable, within bcrypt's 72.
-      expect(a.password).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      // The fixed ending carries one character of each class a password
+      // policy can require (auth.signupPassword.test.ts).
+      expect(a.password).toMatch(/^[A-Za-z0-9_-]{43}aA1-$/);
       expect(b.password).not.toBe(a.password);
       expect(second.status).toBe(201);
     });
