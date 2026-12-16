@@ -22,6 +22,7 @@ on:
       - scripts/generate-secrets.sh
       - backend/.env.example
       - scripts/local-secrets.test.sh
+      - scripts/e2e-local-stack.test.sh
       - .github/workflows/stack-script.yml
   pull_request:
     # ready_for_review: a draft's checks are skipped until it is marked ready.
@@ -36,6 +37,7 @@ on:
       - scripts/generate-secrets.sh
       - backend/.env.example
       - scripts/local-secrets.test.sh
+      - scripts/e2e-local-stack.test.sh
       - .github/workflows/stack-script.yml
   workflow_dispatch:
 
@@ -61,3 +63,6 @@ jobs:
 
       - name: Run the local-secrets test
         run: bash scripts/local-secrets.test.sh
+
+      - name: Run the local e2e storage setup test
+        run: bash scripts/e2e-local-stack.test.sh

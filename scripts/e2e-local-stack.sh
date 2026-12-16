@@ -108,37 +108,30 @@ set_kv .env RATE_LIMIT_UPLOAD_SESSION_CREATE_MAX_PER_HOUR 100000
 
 # Object storage. CI gives the suite a RustFS container (.github/workflows/
 # e2e.yml); without storage every upload fails. A .env that still carries the
-# template's placeholder endpoint gets the same container here. One that
-# names real storage, or selects STORAGE_DRIVER, is left alone.
-E2E_STORAGE_CONTAINER=mike-e2e-storage
-if secret_unset .env STORAGE_DRIVER "" &&
-    { secret_unset .env R2_ENDPOINT_URL "https://your-account-id.r2.cloudflarestorage.com" ||
-        [ "$(env_value .env R2_ENDPOINT_URL)" = "http://localhost:9000" ]; }; then
-    if [ -z "$(docker ps -q --filter "name=^${E2E_STORAGE_CONTAINER}$")" ]; then
-        docker start "$E2E_STORAGE_CONTAINER" >/dev/null 2>&1 ||
-            docker run -d --name "$E2E_STORAGE_CONTAINER" -p 127.0.0.1:9000:9000 \
-                -e RUSTFS_VOLUMES=/data \
-                -e RUSTFS_ADDRESS=0.0.0.0:9000 \
-                -e RUSTFS_CONSOLE_ENABLE=false \
-                -e RUSTFS_ACCESS_KEY=rustfsadmin \
-                -e RUSTFS_SECRET_KEY=rustfsadmin \
-                rustfs/rustfs:latest >/dev/null || {
+# template's placeholder storage gets the same container here, and so does one
+# this script configured on an earlier run. Anything else is left alone,
+# including a store of the developer's own on localhost:9000: the port says
+# nothing about whose store it is (e2e_storage_config, lib/local-secrets.sh).
+case "$(e2e_storage_config .env)" in
+    placeholder | suite)
+        start_e2e_storage_container || {
             echo "Could not start the object-storage container on port 9000." >&2
             echo "Stop whatever holds that port, or point R2_* in backend/.env at your own storage." >&2
             exit 1
         }
-    fi
-    set_kv .env R2_ENDPOINT_URL "http://localhost:9000"
-    set_kv .env R2_ACCESS_KEY_ID rustfsadmin
-    set_kv .env R2_SECRET_ACCESS_KEY rustfsadmin
-    set_kv .env R2_BUCKET_NAME mike
-    # The same bucket CORS policy docker-compose installs: browsers PUT uploads
-    # straight to storage.
-    node "$ROOT/docker/storage-cors.mjs" |
-        R2_ENDPOINT_URL=http://localhost:9000 R2_ACCESS_KEY_ID=rustfsadmin \
-            R2_SECRET_ACCESS_KEY=rustfsadmin R2_BUCKET_NAME=mike \
-            node scripts/e2e-storage-bucket.mjs
-fi
+        write_e2e_storage_config .env
+        # The same bucket CORS policy docker-compose installs: browsers PUT
+        # uploads straight to storage.
+        node "$ROOT/docker/storage-cors.mjs" |
+            R2_ENDPOINT_URL="$E2E_STORAGE_ENDPOINT" R2_ACCESS_KEY_ID="$E2E_STORAGE_KEY" \
+                R2_SECRET_ACCESS_KEY="$E2E_STORAGE_KEY" R2_BUCKET_NAME="$E2E_STORAGE_BUCKET" \
+                node scripts/e2e-storage-bucket.mjs
+        ;;
+    *)
+        echo "Storage settings in backend/.env left alone: they are not the template's and this script did not write them."
+        echo "Uploads in the suite go to that storage; it must be running and its bucket must allow browser uploads."
+        ;;
+esac
 
 # The skill catalog. Production and CI run this job after the schema is in
 # place and before the backend starts; without it no account gets its default
