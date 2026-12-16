@@ -17,6 +17,7 @@ import { FileTypeIcon } from "@/app/components/shared/FileTypeIcon";
 import { DocumentPaneTitle } from "@/app/components/shared/DocumentPaneTitle";
 import { PdfView } from "@/app/components/shared/views/PdfView";
 import { DocxView } from "@/app/components/shared/views/DocxView";
+import { PptxView } from "@/app/components/shared/views/PptxView";
 import { SpreadsheetView } from "@/app/components/shared/views/SpreadsheetView";
 import { CloseButton, NoticeCardUI, PillButtonUI } from "@mike/ui";
 import type { Document } from "@/app/components/shared/types";
@@ -620,6 +621,15 @@ export function DocumentSidePanel({
                                 versionId={selectedVersionId}
                                 displayUrl={displayUrl}
                             />
+                        ) : selectedViewType === "presentation" ? (
+                            <PptxView
+                                rounded="top-right"
+                                filename={selectedFilename}
+                                key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
+                                documentId={doc.id}
+                                versionId={selectedVersionId}
+                                displayUrl={displayUrl}
+                            />
                         ) : (
                             <PdfView
                                 rounded="top-right"
@@ -1203,7 +1213,9 @@ function versionFilenameFor(version: DocumentVersion) {
 function fileTypeForVersion(version: DocumentVersion, fallback: string | null) {
     const name = version.filename?.trim().toLowerCase() ?? "";
     if (name.endsWith(".pdf")) return "pdf";
-    if (name.endsWith(".doc") || name.endsWith(".docx")) return "docx";
+    if (name.endsWith(".docx")) return "docx";
+    // Not "docx": a legacy .doc is shown as its PDF rendition.
+    if (name.endsWith(".doc")) return "doc";
     return fallback;
 }
 

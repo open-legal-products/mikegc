@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -204,6 +204,53 @@ describe("runtime authentication configuration", () => {
         SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
       }),
     ).not.toThrow();
+  });
+
+  // The compose stack's object store falls back to RustFS's published default
+  // secret. Once browsers reach it anywhere but loopback (a public
+  // R2_PUBLIC_ENDPOINT_URL), anyone could sign S3 requests as its root user.
+  describe("RustFS default storage secret", () => {
+    const compose = (overrides: NodeJS.ProcessEnv) => ({
+      NODE_ENV: "development",
+      SUPABASE_URL: "http://gateway:8000",
+      SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY,
+      SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
+      R2_ENDPOINT_URL: "http://storage:9000",
+      R2_ACCESS_KEY_ID: "rustfsadmin",
+      R2_SECRET_ACCESS_KEY: "rustfsadmin",
+      ...overrides,
+    });
+
+    it.each([
+      "https://storage.firm.example",
+      "http://192.168.1.20:9000",
+      "not a url",
+    ])("refuses it with public storage %s", (endpoint) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ R2_PUBLIC_ENDPOINT_URL: endpoint }),
+        ),
+      ).toThrow(/R2_SECRET_ACCESS_KEY is RustFS's published default/);
+    });
+
+    it("refuses it without a public endpoint when the internal one is not loopback", () => {
+      expect(() => validateRuntimeConfiguration(compose({}))).toThrow(
+        /R2_SECRET_ACCESS_KEY/,
+      );
+    });
+
+    it.each([
+      ["http://localhost:9000", "rustfsadmin"],
+      ["http://127.0.0.1:9000", "rustfsadmin"],
+      ["http://[::1]:9000", "rustfsadmin"],
+      ["https://storage.firm.example", "a-generated-per-install-secret"],
+    ])("boots with public storage %s and secret %s", (endpoint, secret) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ R2_PUBLIC_ENDPOINT_URL: endpoint, R2_SECRET_ACCESS_KEY: secret }),
+        ),
+      ).not.toThrow();
+    });
   });
 
   it("accepts the legacy anon key name for the user-session client", () => {
@@ -543,9 +590,37 @@ describe("extractionLauncherWarnings", () => {
       expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).not.toEqual([]);
     });
 
-    it("warns that extraction will fail when a backend that is not root is given a parser user", () => {
+    it("warns that extraction will fail when a backend that is neither root nor in the image is given a parser user", () => {
       const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
-      expect(warnings).toEqual([expect.stringMatching(/only a backend running as root.*will fail/s)]);
+      expect(warnings).toEqual([expect.stringMatching(/neither root nor has the backend image's helper.*will fail/s)]);
+    });
+
+    describe("in the backend image, which runs the backend as its own user", () => {
+      const image = (id = "10001") => ({ ...withUser(id), MIKE_PARSER_HELPER: "/usr/local/libexec/mike-as-parser", SOFFICE_JAIL_DIR: "/opt/mike-soffice-jail" }) as NodeJS.ProcessEnv;
+
+      it("is quiet when the helper can switch to the parser user", () => {
+        const check = vi.fn(() => null);
+        expect(extractionLauncherWarnings(image(), "linux", 10002, check)).toEqual([]);
+        expect(check).toHaveBeenCalledWith("/usr/local/libexec/mike-as-parser", 10001);
+      });
+
+      it("says why the helper cannot switch, and that parsing and conversion will fail", () => {
+        const check = () => "mike-as-parser: the container runs with no-new-privileges, so this setuid helper has no privilege.";
+        const warnings = extractionLauncherWarnings(image(), "linux", 10002, check);
+        expect(warnings).toEqual([expect.stringMatching(/cannot start the document parser or LibreOffice as user 10001.*will fail: mike-as-parser: the container runs with no-new-privileges/s)]);
+      });
+
+      it("warns when the image is run as root, without asking the helper", () => {
+        const check = vi.fn(() => "unused");
+        const warnings = extractionLauncherWarnings(image(), "linux", 0, check);
+        expect(warnings).toEqual([expect.stringMatching(/backend runs as root.*mike-backend/s)]);
+        expect(check).not.toHaveBeenCalled();
+      });
+
+      it("warns when the image is run as the parser user", () => {
+        const warnings = extractionLauncherWarnings(image(), "linux", 10001, () => null);
+        expect(warnings).toEqual([expect.stringMatching(/runs as the parser user.*could read the backend's secrets/s)]);
+      });
     });
 
     it.each(["0", "root", "-5", "10001x"])("rejects %s as the parser user", (id) => {
