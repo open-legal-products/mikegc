@@ -176,7 +176,7 @@ describe("notifyError", () => {
     });
 
     it("puts everything support needs in the email, on every route", () => {
-        // The in-app form at /support has no backend route to post to, so
+        // The in-app form at /support also hands off by email draft, so
         // the email draft is the hand-off — and it has to carry enough to
         // find the request in the logs without the user quoting a document.
         for (const pathname of ["/documents/1", "/login"]) {

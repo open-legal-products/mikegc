@@ -5,8 +5,8 @@
  * refuses to follow: the user clicked it, nothing happened, and the request
  * id they needed only ever existed inside the draft that never opened.
  *
- * The destination is still the support mailbox — the web app's /support form
- * has no backend route behind it — but it is reached the two ways that work
+ * The destination is still the support mailbox (the web app's /support form
+ * also just opens a draft to it), but it is reached the two ways that work
  * from inside the webview: the diagnostics go on the clipboard, and the
  * pre-filled draft is opened through Office's sanctioned escape hatch. Either
  * step can be refused by the host, so each is attempted independently and the

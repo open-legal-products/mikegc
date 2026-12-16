@@ -134,7 +134,7 @@ export function supportMailtoFor(
  * Hand a failure to a human: copy the diagnostics, open the pre-filled email.
  *
  * The mailbox is the destination, not the web app's /support form — that form
- * posts to a route the backend does not mount, so every submission fails.
+ * only opens a draft to the same mailbox, from a page outside the add-in.
  *
  * Both steps can be refused inside a Word webview (a clipboard without
  * permission, a host that blocks navigation), so each is attempted
