@@ -281,11 +281,14 @@ describe("createTabularReview", () => {
             calls.find((call) => call.op === "insert")?.payload,
         ).toMatchObject({ project_id: null, org_id: "org-1" });
         // It runs on that organization's keys and models from the start.
+        // Creating only checks and saves the choice: the keys run nothing
+        // yet, so the read must not count as using them.
         expect(validateSelectedModel).toHaveBeenCalledWith(
             "claude-sonnet-5",
             "user-1",
             db,
             "org-1",
+            { recordUse: false },
         );
         // There is no project to inherit from.
         expect(resolveContentOrgId).not.toHaveBeenCalled();
@@ -966,6 +969,17 @@ describe("updateTabularReview", () => {
             reviewId: "rev-1", ...WHO, body: { document_ids: ["doc-1", "doc-2"] },
         })).resolves.toEqual({ ok: false, kind: "error", error });
         expect(calls.every(call => call.op === "select")).toBe(true);
+    });
+
+    it("checks a changed model without counting it as using the saved keys", async () => {
+        const { db, calls } = seeded({ user_id: "user-1", org_id: "org-1", document_ids: [] });
+        expect((await updateTabularReview(db, {
+            reviewId: "rev-1", ...WHO, body: { model: "claude-sonnet-5" },
+        })).ok).toBe(true);
+        expect(validateSelectedModel).toHaveBeenCalledWith(
+            "claude-sonnet-5", "user-1", db, "org-1", { recordUse: false },
+        );
+        expect(calls.find(call => call.op === "update")?.payload).toMatchObject({ model: "claude-sonnet-5" });
     });
 
     it.each([null, "proj-2"])("keeps rows and cell results on a move to %s", async project_id => {

@@ -136,15 +136,27 @@ const NO_ONE = "00000000-0000-0000-0000-000000000000";
  * admin who last saved the settings, or only the deployment's own keys once
  * that person no longer administers the organization. A Personal workspace
  * is its owner's own work, so it runs on their own keys, as their chats do.
+ *
+ * `use` says what the keys are loaded for. "run" hands them to triage or
+ * preprocessing, which counts as using every saved key in the set. "list"
+ * only looks at which models have a key, for the settings page and a save's
+ * check: that must not keep a saved key nobody runs work on from going idle
+ * (lib/providerCredentials/store.ts).
  */
 async function intakeApiKeys(
   db: Db,
   orgId: string,
   configuredBy: string | null,
+  use: "run" | "list",
 ): Promise<{ apiKeys: UserApiKeys | undefined; available: UserApiKeys }> {
   let apiKeys: UserApiKeys | undefined;
-  if (configuredBy && isOrgAdmin(await getOrgRole(configuredBy, orgId, db)))
-    apiKeys = await getEffectiveApiKeys(configuredBy, await teamOrgIdOf(db, orgId), db);
+  if (configuredBy && isOrgAdmin(await getOrgRole(configuredBy, orgId, db))) {
+    const teamOrgId = await teamOrgIdOf(db, orgId);
+    apiKeys =
+      use === "run"
+        ? await getEffectiveApiKeys(configuredBy, teamOrgId, db)
+        : await getEffectiveApiKeys(configuredBy, teamOrgId, db, { recordUse: false });
+  }
   return { apiKeys, available: apiKeys ?? envApiKeys() };
 }
 
@@ -158,7 +170,7 @@ export async function intakeModelKeys(
   orgId: string,
   configuredBy: string | null,
 ): Promise<{ available: string[]; hasKey: (model: string | null) => boolean }> {
-  const keys = (await intakeApiKeys(db, orgId, configuredBy)).available;
+  const keys = (await intakeApiKeys(db, orgId, configuredBy, "list")).available;
   return {
     available: builtInModelIds().filter((id) => hasApiKeyForModel(id, keys)),
     hasKey: (model) => !!model && hasApiKeyForModel(model, keys),
@@ -200,7 +212,7 @@ export async function resolveIntakeModel(
   model: string | null,
 ): Promise<TriageModel | null> {
   if (!model) return null;
-  const { apiKeys, available } = await intakeApiKeys(db, orgId, configuredBy);
+  const { apiKeys, available } = await intakeApiKeys(db, orgId, configuredBy, "run");
   return hasApiKeyForModel(model, available)
     ? { model, apiKeys, usage: { userId: configuredBy ?? NO_ONE, orgId } }
     : null;

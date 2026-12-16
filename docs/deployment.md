@@ -752,7 +752,9 @@ What counts as use differs by kind:
   running work altogether, not while they keep working with other providers.
 
 Showing a list of configured models does not count as use, and neither does
-the background refresh of a connector's OAuth token. Saving a key again,
+choosing a model for a chat, a Word chat or a review, opening or saving
+automated intake's settings, or the background refresh of a connector's OAuth
+token. Saving a key again,
 reconnecting, or changing a connection's settings counts as a change and
 restarts the period.
 

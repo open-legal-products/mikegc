@@ -19,6 +19,7 @@ vi.mock("../../../lib/providerCredentials/index", () => ({
 import { parseModelJson } from "../intake.shared";
 import {
   availableIntakeModels,
+  intakeModelKeys,
   composeDescription,
   defaultPreprocessingModel,
   defaultTriageModel,
@@ -146,6 +147,24 @@ describe("choosing the triage model", () => {
     });
     mocks.envApiKeys.mockReturnValue({});
     await expect(resolveIntakeModel(db, org, null, "claude-haiku-4-5")).resolves.toBeNull();
+  });
+  it("counts running triage or preprocessing as using the saved keys, but not listing models", async () => {
+    mocks.getOrgRole.mockResolvedValue("admin");
+    mocks.getEffectiveApiKeys.mockResolvedValue({ openai: "sk-org" });
+    // The settings page and a save's check only look at which models have a
+    // key: a read like that must not keep an idle key from being cleaned up.
+    await availableIntakeModels(db, org, admin);
+    const listed = await intakeModelKeys(db, org, admin);
+    expect(listed.hasKey("gpt-6.1-sol")).toBe(true);
+    expect(mocks.getEffectiveApiKeys.mock.calls).toEqual([
+      [admin, org, db, { recordUse: false }],
+      [admin, org, db, { recordUse: false }],
+    ]);
+    // Work hands the keys to a model call, which is a use.
+    mocks.getEffectiveApiKeys.mockClear();
+    await resolveIntakeModel(db, org, admin, "gpt-6.1-sol");
+    expect(mocks.getEffectiveApiKeys.mock.calls).toHaveLength(1);
+    expect(mocks.getEffectiveApiKeys.mock.calls[0]?.[3]?.recordUse).not.toBe(false);
   });
   it("offers every model with a key, starting new settings on a low-cost one", async () => {
     mocks.getOrgRole.mockResolvedValue("admin");
