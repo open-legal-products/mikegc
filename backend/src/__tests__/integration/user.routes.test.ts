@@ -1066,7 +1066,7 @@ describe("user.routes", () => {
 
     });
 
-    // ── PUT /user/api-keys/:provider (crypto + MFA guard) ─────────────────
+    // ── PUT /user/api-keys/:provider (crypto, no MFA step-up) ─────────────
     describe("PUT /user/api-keys/:provider", () => {
         it("stores the key via the encryption helper and returns status", async () => {
             const res = await request(app)
