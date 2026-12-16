@@ -211,7 +211,12 @@ request's organization and linked to the request in `intake_request_documents`.
 The upload worker links each document to its request as soon as the document
 row exists, before any bytes are copied, so a closed tab never leaves a file
 that belongs to no request. If the request is gone by then, the document is
-removed and the upload stops. Documents added with a note, or with a
+removed and the upload stops. The version is written last, after the file is
+copied and converted, by a function that checks the request again under its
+locks: a new attachment needs its uploader to still be a member, and a new
+version of an existing attachment (or an editor save) also needs the request
+to still be open. Refused, the upload ends as `upload_destination_changed`,
+nothing is committed and the staged files are removed. Documents added with a note, or with a
 resolution written in the note form, name that message in the upload, and the
 link records it in `message_id`. The message must be the uploader's own note or
 resolution on the same request. It stands for those documents in the timeline,
@@ -449,6 +454,12 @@ Apply migrations before starting the new application build:
   link a Slack or Teams request's thread in the call that records it, and
   adds `intake_follow_thread`, so a second mention in that thread stored as a
   new request becomes the first request's reply instead of a second request.
+- `20261216_02_intake_upload_version_guard.sql` adds
+  `create_intake_upload_version` and `replace_intake_upload_version`, which
+  the upload worker uses to write an attachment's version. They take the
+  locks request commands take and check the request again in the same
+  transaction, so an upload still converting when its request is resolved or
+  cancelled, or when its uploader is removed, writes nothing.
 
 Use the existing migration runner documented in [deployment.md](deployment.md).
 Do not replay historical migrations over a fresh schema. Fresh installations use

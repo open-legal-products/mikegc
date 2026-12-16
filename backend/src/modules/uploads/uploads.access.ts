@@ -178,7 +178,11 @@ export async function validateDestinationAccess(
       return failure(403, {
         detail: "You do not have permission to edit content in this project.",
       });
-    const authorized = { ok: true as const, skillId: document.skill_id };
+    const authorized = {
+      ok: true as const,
+      skillId: document.skill_id,
+      intakeAttachment: document.library_kind === "intake_attachment",
+    };
     if (manifest.purpose === "document_version_create") return authorized;
     if (!canManageDocument(access, document))
       return failure(403, {

@@ -2031,6 +2031,8 @@ describe("upload processing", () => {
           if (name === "intake_document_editable") return editable;
           if (name === "create_document_version")
             return { data: { ...args.p_version, version_number: 2 }, error: null };
+          if (name === "create_intake_upload_version")
+            return { data: { version: { ...args.p_version, version_number: 2 } }, error: null };
           return { data: "processing", error: null };
         });
         await processUploadJob(db as never, job.id, job.locked_by);
@@ -2108,6 +2110,131 @@ describe("upload processing", () => {
         }));
         expect(mocks.copyFile).not.toHaveBeenCalled();
         expect(mocks.reportError).not.toHaveBeenCalled();
+      });
+    });
+
+    // The recheck runs before the file is copied and converted. What it
+    // found can stop being true while that happens, so for intake the write
+    // itself must ask again: these close the request (or remove the member)
+    // during staging and expect nothing to be committed.
+    describe("when an intake request changes while the file is staged", () => {
+      const org = "66666666-6666-4666-8666-666666666666";
+      const attachment = {
+        id: "doc", user_id: baseSession.user_id, project_id: null, skill_id: null,
+        org_id: org, library_kind: "intake_attachment",
+      };
+      const membership = { data: { role: "member" } };
+
+      /** The claimed job against a database whose intake rule `changed()` flips mid-staging. */
+      async function run(
+        queuedSession: Record<string, unknown>,
+        tables: Record<string, QueryResult[]>,
+        changeDuringStaging: boolean,
+      ) {
+        let changed = false;
+        mocks.copyFile.mockImplementation(async () => { changed = changeDuringStaging; });
+        const db = fakeDb({
+          upload_processing_jobs: Array.from({ length: 12 }, () => ({ data: job })),
+          upload_sessions: [{ data: queuedSession }],
+          upload_session_files: [{ data: baseFile }],
+          ...tables,
+        });
+        const committed: string[] = [];
+        db.rpc.mockImplementation(async (name, args) => {
+          const written = { data: { ...args.p_version, id: baseFile.resource_id, version_number: 2 }, error: null };
+          if (name === "intake_document_editable") return { data: !changed, error: null };
+          if (name === "intake_attach_document") return { data: null, error: null };
+          // The unguarded primitive writes whatever it is given.
+          if (name === "create_document_version") { committed.push(name); return written; }
+          // The guarded functions decide under the request's locks.
+          if (name === "create_intake_upload_version" || name === "replace_intake_upload_version") {
+            if (changed) return { data: { refused: true }, error: null };
+            committed.push(name);
+            return { data: { version: written.data }, error: null };
+          }
+          return { data: "processing", error: null };
+        });
+        await processUploadJob(db as never, job.id, job.locked_by);
+        return { db, committed };
+      }
+      const cases = [
+        {
+          shape: "a new version of an attachment",
+          queued: { ...baseSession, purpose: "document_version_create", destination: { document_id: "doc" } },
+          tables: () => ({ documents: [{ data: attachment }], org_members: [membership] }),
+          guarded: ["create_intake_upload_version", expect.objectContaining({
+            p_actor: baseSession.user_id, p_document: "doc", p_require_open: true,
+          })],
+        },
+        {
+          shape: "an editor save over an attachment's version",
+          queued: {
+            ...baseSession, purpose: "document_version_replace",
+            destination: { document_id: "doc", version_id: "v" },
+          },
+          tables: () => ({
+            documents: [{ data: attachment }], org_members: [membership],
+            document_versions: [{ data: currentVersion }, { data: currentVersion }],
+          }),
+          guarded: ["replace_intake_upload_version", expect.objectContaining({
+            p_actor: baseSession.user_id, p_document: "doc", p_version: "v",
+          })],
+        },
+        {
+          shape: "a new attachment",
+          queued: {
+            ...baseSession, purpose: "document_create",
+            destination: { scope: "intake", org_id: org, request_id: "77777777-7777-4777-8777-777777777777" },
+          },
+          tables: () => ({ documents: [{ data: { id: baseFile.resource_id, org_id: org } }] }),
+          guarded: ["create_intake_upload_version", expect.objectContaining({
+            p_actor: baseSession.user_id, p_document: baseFile.resource_id, p_require_open: false,
+          })],
+        },
+      ] as const;
+
+      it.each(cases)("commits nothing for $shape, ends as destination-changed and removes the staged file", async ({ queued, tables, guarded }) => {
+        const { db, committed } = await run(queued, tables(), true);
+        expect(mocks.copyFile).toHaveBeenCalledOnce();
+        expect(committed).toEqual([]);
+        expect(db.rpc).toHaveBeenCalledWith(...guarded);
+        expect(db.calls).not.toContainEqual(expect.objectContaining({
+          table: "document_versions", operation: "update",
+        }));
+        expect(db.calls).toContainEqual(expect.objectContaining({
+          table: "upload_session_files",
+          payload: expect.objectContaining({ status: "error", error_code: "upload_destination_changed" }),
+        }));
+        expect(db.calls).toContainEqual(expect.objectContaining({
+          table: "upload_processing_jobs",
+          payload: expect.objectContaining({ status: "completed", error_code: "partial_failure" }),
+        }));
+        // The object staged before the refusal is handed to cleanup.
+        expect(mocks.enqueueDbJob).toHaveBeenCalledWith(expect.anything(), {
+          kind: "document.cleanup",
+          payload: { keys: [mocks.copyFile.mock.calls[0][1]] },
+        });
+        // A refusal is an answer, not a fault.
+        expect(mocks.reportError).not.toHaveBeenCalled();
+      });
+
+      it.each(cases)("writes $shape through the guarded function when nothing changed", async ({ queued, tables, guarded }) => {
+        const { db, committed } = await run(queued, tables(), false);
+        expect(committed).toEqual([guarded[0]]);
+        expect(db.calls).toContainEqual(expect.objectContaining({
+          table: "upload_session_files",
+          payload: expect.objectContaining({ status: "completed", error_code: null }),
+        }));
+        expect(mocks.enqueueDbJob).not.toHaveBeenCalled();
+      });
+
+      it("keeps writing other documents through the plain version function", async () => {
+        const { committed } = await run(
+          { ...baseSession, purpose: "document_version_create", destination: { document_id: "doc" } },
+          { documents: [{ data: { id: "doc", user_id: baseSession.user_id, project_id: null } }] },
+          true,
+        );
+        expect(committed).toEqual(["create_document_version"]);
       });
     });
 

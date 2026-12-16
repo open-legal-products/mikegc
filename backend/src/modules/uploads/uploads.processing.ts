@@ -1,6 +1,8 @@
 import {
   completeInlineDocumentCleanup,
   createDocumentVersion,
+  createIntakeUploadVersion,
+  replaceIntakeUploadVersion,
   updateDocumentVersion,
 } from "../documents/documents.service";
 // Background processing for sealed upload-session files.
@@ -685,7 +687,12 @@ async function processCreatedDocument(
     session, file, artifact, documentId, skillId,
   });
 
-  const { error: versionError } = await createDocumentVersion(db, {
+  // An intake attachment was linked before its bytes were staged. The
+  // uploader may have been removed from the organization since, so its first
+  // version is written only if the request still admits them, checked under
+  // the request's locks in the same transaction. Refused, the staged files go
+  // and the failure path below removes the empty document (and its link).
+  const firstVersion = {
     id: versionId,
     document_id: documentId,
     ...metadata,
@@ -693,7 +700,11 @@ async function processCreatedDocument(
     version_number: 1,
     filename: file.filename,
     content_sha256: artifact.sha256,
-  });
+  };
+  const { error: versionError, refused } = scope === "intake"
+    ? await createIntakeUploadVersion(db, session.user_id, firstVersion, { newAttachment: true })
+    : { ...(await createDocumentVersion(db, firstVersion)), refused: false };
+  if (refused) throw new UploadDestinationChangedError(keys);
   // The document went while we were converting: stop, and hand the bytes we
   // just uploaded to cleanup rather than leaving them for a retry to adopt.
   if (versionError && isMissingDocumentError(versionError))
@@ -754,14 +765,22 @@ async function processNewDocumentVersion(
     session, file, artifact, documentId, skillId: access.skillId,
   });
 
-  const { data: version, error } = await createDocumentVersion(db, {
+  // The recheck above ran before the file was copied and converted. An
+  // intake request resolved or cancelled since then must not gain this
+  // version, so for its attachments the write itself asks again, under the
+  // request's locks. Refused, nothing was written: remove the staged files.
+  const newVersion = {
     id: versionId,
     document_id: documentId,
     ...metadata,
     source: "user_upload",
     filename: requestedFilename,
     content_sha256: artifact.sha256,
-  });
+  };
+  const { data: version, error, refused } = access.intakeAttachment
+    ? await createIntakeUploadVersion(db, session.user_id, newVersion)
+    : { ...(await createDocumentVersion(db, newVersion)), refused: false };
+  if (refused) throw new UploadDestinationChangedError(keys);
   // Adding a version to a document that has been deleted is the same race as
   // the create path, with the same answer: stop, and clean up these bytes.
   if (error && isMissingDocumentError(error))
@@ -841,21 +860,31 @@ async function processReplacementDocumentVersion(
     session, file, artifact, documentId, skillId: access.skillId,
   });
 
-  const { data: updated, error } = await updateDocumentVersion(
-    db,
-    documentId,
-    versionId,
-    {
-      ...metadata,
-      filename: file.filename,
-      content_sha256: artifact.sha256,
-      created_at: new Date().toISOString(),
-    },
-    expectedHash ? {
-      expectedStoragePath: current.storage_path,
-      expectedContentSha256: current.content_sha256 ?? null,
-    } : undefined,
-  );
+  const patch = {
+    ...metadata,
+    filename: file.filename,
+    content_sha256: artifact.sha256,
+    created_at: new Date().toISOString(),
+  };
+  // As for a new version: an editor save must not land on an intake request
+  // closed while the file was converted, so that write asks again itself.
+  const { data: updated, error, refused } = access.intakeAttachment
+    ? await replaceIntakeUploadVersion(
+        db, session.user_id, documentId, versionId, patch,
+        expectedHash ? {
+          storagePath: current.storage_path,
+          contentSha256: current.content_sha256 ?? null,
+        } : undefined,
+      )
+    : {
+        ...(await updateDocumentVersion(db, documentId, versionId, patch,
+          expectedHash ? {
+            expectedStoragePath: current.storage_path,
+            expectedContentSha256: current.content_sha256 ?? null,
+          } : undefined)),
+        refused: false,
+      };
+  if (refused) throw new UploadDestinationChangedError(keys);
   if (!error && !updated && expectedHash)
     throw new ChangedDocumentError(keys);
   if (error || !updated)

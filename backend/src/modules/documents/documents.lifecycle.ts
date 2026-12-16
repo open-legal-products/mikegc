@@ -120,6 +120,75 @@ export async function updateDocumentVersion(
   return result;
 }
 
+/**
+ * A queued upload's write to an intake attachment. The session was authorized
+ * before the file was copied and converted, and the request can be resolved
+ * or cancelled, or the uploader removed, while that runs. The two functions
+ * below write through SQL that asks the intake rule again under the locks
+ * request commands take, in the same transaction as the write, and report
+ * `refused` (with nothing written) when the answer has become no.
+ */
+type IntakeUploadOutcome = { refused?: boolean; version?: unknown } | null;
+
+/**
+ * createDocumentVersion for the upload worker's intake writes. A document's
+ * first version (`newAttachment`) needs the uploader to still be able to read
+ * the request, which accepts documents in any state (they are added with a
+ * resolution); a further version needs the request open.
+ */
+export async function createIntakeUploadVersion(
+  db: Db,
+  actorId: string,
+  version: NewDocumentVersion,
+  options: { newAttachment?: boolean } = {},
+) {
+  const { document_id, ...metadata } = version;
+  const { data: outcome, error } = await db.rpc("create_intake_upload_version", {
+    p_actor: actorId,
+    p_document: document_id,
+    p_version: metadata,
+    p_require_open: !options.newAttachment,
+  });
+  const data = ((outcome as IntakeUploadOutcome)?.version ?? null) as DocumentVersionRecord | null;
+  if (!error && data?.id) await processDocumentTextInline(db, [data.id]).catch((err) => logError("document-text", safeError(err)));
+  return { data, error, refused: !error && (outcome as IntakeUploadOutcome)?.refused === true };
+}
+
+/**
+ * updateDocumentVersion for the upload worker's editor save over an intake
+ * attachment's version. `expected`, when given, is both the storage path and
+ * the checksum the save was based on; no match returns no data, as there.
+ */
+export async function replaceIntakeUploadVersion(
+  db: Db,
+  actorId: string,
+  documentId: string,
+  versionId: string,
+  patch: DocumentVersionPatch,
+  expected?: { storagePath: string; contentSha256: string | null },
+) {
+  const keys = await captureInlineVersionUpdateCleanup(db, documentId, versionId, patch);
+  const { data: outcome, error } = await db.rpc("replace_intake_upload_version", {
+    p_actor: actorId,
+    p_document: documentId,
+    p_version: versionId,
+    p_patch: patch,
+    p_check_expected: expected !== undefined,
+    p_expected_storage_path: expected?.storagePath ?? null,
+    p_expected_content_sha256: expected?.contentSha256 ?? null,
+  });
+  const data = ((outcome as IntakeUploadOutcome)?.version ?? null) as Pick<
+    DocumentVersionRecord,
+    | "id" | "version_number" | "source" | "created_at" | "filename"
+    | "file_type" | "size_bytes" | "page_count" | "textless_page_count"
+  > | null;
+  if (!error && data) {
+    await completeInlineDocumentCleanup(db, keys);
+    if ("storage_path" in patch || "content_sha256" in patch || "file_type" in patch) await processDocumentTextInline(db, [versionId]).catch((err) => logError("document-text", safeError(err)));
+  }
+  return { data, error, refused: !error && (outcome as IntakeUploadOutcome)?.refused === true };
+}
+
 /** All intake edits and the active pointer commit under request lifecycle locks. */
 export async function createIntakeDocumentEdits(db: Db, args: {
   orgId: string; requestId: string; requestVersion: number;
