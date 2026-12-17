@@ -199,6 +199,7 @@ describe("uploadBatchFault", () => {
         expect(
             uploadBatchFault([
                 outcome("upload_file_too_large"),
+                outcome("upload_file_empty"),
                 outcome("direct_upload_failed"),
                 outcome("document_changed"),
                 outcome(null, "completed"),

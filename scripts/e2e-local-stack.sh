@@ -106,6 +106,40 @@ set_kv .env RATE_LIMIT_UPLOAD_SESSION_MUTATION_MAX 100000
 set_kv .env RATE_LIMIT_UPLOAD_SESSION_POLL_MAX 100000
 set_kv .env RATE_LIMIT_UPLOAD_SESSION_CREATE_MAX_PER_HOUR 100000
 
+# Object storage. CI gives the suite a RustFS container (.github/workflows/
+# e2e.yml); without storage every upload fails. A .env that still carries the
+# template's placeholder storage gets the same container here, and so does one
+# this script configured on an earlier run. Anything else is left alone,
+# including a store of the developer's own on localhost:9000: the port says
+# nothing about whose store it is (e2e_storage_config, lib/local-secrets.sh).
+case "$(e2e_storage_config .env)" in
+    placeholder | suite)
+        start_e2e_storage_container || {
+            echo "Could not start the object-storage container on port 9000." >&2
+            echo "Stop whatever holds that port, or point R2_* in backend/.env at your own storage." >&2
+            exit 1
+        }
+        write_e2e_storage_config .env
+        # The same bucket CORS policy docker-compose installs: browsers PUT
+        # uploads straight to storage.
+        node "$ROOT/docker/storage-cors.mjs" |
+            R2_ENDPOINT_URL="$E2E_STORAGE_ENDPOINT" R2_ACCESS_KEY_ID="$E2E_STORAGE_KEY" \
+                R2_SECRET_ACCESS_KEY="$E2E_STORAGE_KEY" R2_BUCKET_NAME="$E2E_STORAGE_BUCKET" \
+                node scripts/e2e-storage-bucket.mjs
+        ;;
+    *)
+        echo "Storage settings in backend/.env left alone: they are not the template's and this script did not write them."
+        echo "Uploads in the suite go to that storage; it must be running and its bucket must allow browser uploads."
+        ;;
+esac
+
+# The skill catalog. Production and CI run this job after the schema is in
+# place and before the backend starts; without it no account gets its default
+# skills. It reads GitHub, so a machine that is offline or rate-limited keeps
+# whatever catalog the database already has and the run goes on.
+npx tsx src/jobs/syncSkills.ts ||
+    echo "warning: the skill catalog was not synced; specs that expect default skills will fail" >&2
+
 touch "$FRONTEND/.env.local"
 [ -f "$FRONTEND/.env.local.hosted.bak" ] || cp "$FRONTEND/.env.local" "$FRONTEND/.env.local.hosted.bak"
 set_kv "$FRONTEND/.env.local" API_BASE_URL "http://localhost:3001"

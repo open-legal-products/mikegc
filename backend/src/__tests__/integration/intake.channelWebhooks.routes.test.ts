@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryDb, type MemoryDb } from "../../modules/intake/__tests__/memoryDb";
@@ -26,6 +26,7 @@ vi.mock("../../lib/dbq/enqueue", async (importOriginal) => ({
   enqueueDbJob: mocks.enqueueDbJob,
 }));
 import { app } from "../../app";
+import { encryptString } from "../../lib/mcp/client";
 import { setBotKeysForTests } from "../../modules/intake/intake.teams";
 
 const org = "00000000-0000-4000-8000-000000000001";
@@ -200,13 +201,55 @@ describe("the Graph notification webhook", () => {
 });
 
 describe("webhook rate limits", () => {
+  // A delivery Slack signed with the organization's signing secret.
+  const slackWebhook = (n: number) => `00000000-0000-4000-8000-0000000000d${n}`;
+  const signingSecret = "slack-signing-secret";
+  const slackSettings = (n: number) => {
+    const sealed = encryptString(signingSecret);
+    return {
+      org_id: `00000000-0000-4000-8000-00000000000${n}`,
+      slack_enabled: true,
+      slack_webhook_id: slackWebhook(n),
+      slack_signing_secret_encrypted: sealed.encrypted,
+      slack_signing_secret_iv: sealed.iv,
+      slack_signing_secret_tag: sealed.tag,
+    };
+  };
+  const slack = (id: string, key = signingSecret) => {
+    const raw = JSON.stringify({ type: "url_verification", challenge: "c" });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const signature = `v0=${createHmac("sha256", key).update(`v0:${ts}:${raw}`).digest("hex")}`;
+    return request(app)
+      .post(`/webhooks/intake/slack/${id}`)
+      .set("Content-Type", "application/json")
+      .set("X-Slack-Request-Timestamp", ts)
+      .set("X-Slack-Signature", signature)
+      .send(raw);
+  };
+  beforeEach(() => {
+    process.env.MCP_CONNECTORS_ENCRYPTION_SECRET = "test-encryption-secret-for-intake";
+    memory = memoryDb({ intake_automation: [2, 3, 4].map(slackSettings) });
+    mocks.memory = memory;
+  });
+
   it("gives each organization's Slack URL its own budget", async () => {
-    const slack = (id: string) => request(app).post(`/webhooks/intake/slack/${id}`).send("{}");
-    const busy = "00000000-0000-4000-8000-0000000000d1";
-    for (let i = 0; i < 3; i++) expect((await slack(busy)).status).not.toBe(429);
+    const busy = slackWebhook(2);
+    for (let i = 0; i < 3; i++) expect((await slack(busy)).status).toBe(200);
     expect((await slack(busy)).status).toBe(429);
     // Another organization's URL, from the same sending address, still gets through.
-    expect((await slack("00000000-0000-4000-8000-0000000000d2")).status).not.toBe(429);
+    expect((await slack(slackWebhook(3))).status).toBe(200);
+  });
+  it("does not let deliveries Slack did not sign spend an organization's budget", async () => {
+    // The budget is keyed by the ID in the URL, before the signature is
+    // checked: anyone who learns the URL could otherwise fill it and have
+    // Slack's own deliveries refused.
+    const url = slackWebhook(4);
+    for (let i = 0; i < 6; i++) {
+      expect((await slack(url, "not-the-signing-secret")).status).toBe(403);
+      expect((await request(app).post(`/webhooks/intake/slack/${url}`).send("{}")).status).toBe(403);
+    }
+    for (let i = 0; i < 3; i++) expect((await slack(url)).status).toBe(200);
+    expect((await slack(url)).status).toBe(429);
   });
   it("still caps one address that rotates webhook URLs", async () => {
     const statuses: number[] = [];

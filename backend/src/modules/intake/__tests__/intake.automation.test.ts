@@ -187,7 +187,22 @@ describe("who manages automated intake", () => {
       preprocessing_model: "claude-sonnet-5-5",
       configured_by: admin,
     });
-    expect(mocks.getEffectiveApiKeys).toHaveBeenCalledWith(admin, org, memory.db);
+    expect(mocks.getEffectiveApiKeys).toHaveBeenCalledWith(admin, org, memory.db, {
+      recordUse: false,
+    });
+  });
+  it("doesn't count opening or saving the settings as using the saved keys", async () => {
+    // The page lists which models have a key and a save checks the choice;
+    // neither hands a key to a model, so neither may postpone the cleanup of
+    // keys nobody runs work on (STORED_CREDENTIAL_MAX_IDLE_DAYS).
+    await getIntakeAutomation(memory.db, scope(admin));
+    await getIntakeAutomation(memory.db, scope(owner));
+    expect(
+      await updateIntakeAutomation(memory.db, scope(admin), { triage_model: "claude-sonnet-5-5" }),
+    ).toMatchObject({ ok: true });
+    expect(mocks.getEffectiveApiKeys.mock.calls.length).toBeGreaterThan(0);
+    for (const call of mocks.getEffectiveApiKeys.mock.calls)
+      expect(call[3]).toEqual({ recordUse: false });
   });
   it("starts without a model when none has a key, and says so", async () => {
     mocks.getEffectiveApiKeys.mockResolvedValue({});

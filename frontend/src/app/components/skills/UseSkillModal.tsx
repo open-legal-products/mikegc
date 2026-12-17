@@ -348,7 +348,10 @@ function UseSkillModalForWorkspace({ skill, onClose, skipSelect = false }: Props
             secondaryAction={
                 screen === "select"
                     ? {
-                          label: "Edit",
+                          label:
+                              (chosenSkill.allow_edit ?? chosenSkill.is_owner !== false)
+                                  ? "Edit"
+                                  : "View",
                           onClick: selectPageAction,
                       }
                     : undefined

@@ -1,8 +1,10 @@
 // Bridge for the shell's own pages (the connection screen). The Mike web app
 // itself gets no privileged APIs — it must behave identically in a browser —
-// with one deliberate exception: guestCredentials, which the login page uses
-// to offer "Continue as guest" in local mode. It is read-only and gated
-// main-side to local mode + the local frontend's origin.
+// with one deliberate exception: guestCredentials and provisionGuestAccount,
+// which the login page uses to offer "Continue as guest" in local mode. The
+// first is read-only; the second has the shell create the guest account, or
+// give an existing one the shell's password again, and takes no arguments.
+// Both are gated main-side to local mode + the local frontend's origin.
 
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -24,6 +26,7 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
     },
   } : {}),
   guestCredentials: () => ipcRenderer.invoke("mike:guest-credentials"),
+  provisionGuestAccount: () => ipcRenderer.invoke("mike:provision-guest-account"),
   onLocalStatus: (cb) =>
     ipcRenderer.on("mike:local-status", (_event, msg) => cb(String(msg))),
 });

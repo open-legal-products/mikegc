@@ -492,7 +492,7 @@ export default function SecurityPage() {
                       ? sessionVerified
                         ? "Authenticator app is saved on your account. Sensitive actions are unlocked for this session."
                         : "Authenticator app is saved on your account. Sensitive actions require a verification code."
-                      : "Add an authenticator app to protect sensitive actions such as exporting data, deleting data, deleting your account, and changing API keys."}
+                      : "Add an authenticator app to protect sensitive actions such as exporting data, deleting data, deleting your account, and changing an organization's settings or API keys."}
                   </SettingsDescription>
                 </div>
                 {hasVerifiedFactor ? (

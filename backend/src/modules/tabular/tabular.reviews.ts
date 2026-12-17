@@ -735,11 +735,13 @@ export async function createTabularReview(
         standaloneOrgId = standalone.orgId;
     }
 
+    // Checks and saves the choice; generation loads the keys it runs on.
     const selectedModel = await validateSelectedModel(
         model,
         userId,
         db,
         project_id ? projectOrgId : standaloneOrgId,
+        { recordUse: false },
     );
     if (!selectedModel.ok) return modelFailure(selectedModel);
     let allowedDocumentIds: string[];
@@ -1202,11 +1204,13 @@ export async function updateTabularReview(
         );
     }
     if (modelUpdateProvided) {
+        // Checks and saves the choice; no provider is called.
         const selectedModel = await validateSelectedModel(
             body.model,
             userId,
             db,
             existingReview.org_id ?? null,
+            { recordUse: false },
         );
         if (!selectedModel.ok) return modelFailure(selectedModel);
         updates.model = selectedModel.model;

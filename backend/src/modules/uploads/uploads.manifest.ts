@@ -169,21 +169,96 @@ export type ParsedUploadSessionRequest = {
 };
 
 /**
- * The client's manifest was refused. `status` and `code` are what the route
- * answers with; the AppError kind is what Sentry sees if one ever escapes.
+ * What a refused manifest tells the user when nothing more specific applies.
+ * A malformed manifest is the client's bug, not something the person can
+ * correct, and the client shows a 4xx `detail` as written, so the validator's
+ * own words ("Too small: expected number to be >0") must never be the detail.
+ */
+export const INVALID_UPLOAD_SESSION_DETAIL =
+  "This upload could not be started. Refresh the page and try again.";
+
+const INVALID_FILENAME_DETAIL =
+  "A file name can't be used. Rename the file and try again.";
+
+const UPLOAD_FILE_TOO_LARGE_DETAIL = `Each uploaded file must be ${
+  MAX_UPLOAD_SIZE_BYTES / (1024 * 1024)
+} MB or smaller.`;
+
+/** The sentence the shared upload client shows when it stops the file first. */
+function emptyFileDetail(filename: string): string {
+  return `${filename} is empty. Choose a file that has content.`;
+}
+
+/**
+ * The client's manifest was refused. `status`, `code` and `detail` are what
+ * the route answers with; `message` is the developer's reason, which never
+ * leaves the server, and the AppError kind is what Sentry sees if one ever
+ * escapes.
  */
 export class UploadSessionValidationError extends AppError {
   readonly status: number;
   readonly code: string;
+  /** Written for the person uploading; the route sends this, never `message`. */
+  readonly detail: string;
 
   constructor(
     message: string,
-    options: { status?: number; code?: string } = {},
+    options: { status?: number; code?: string; detail?: string } = {},
   ) {
     super("upload.session_invalid", message);
     this.status = options.status ?? 400;
     this.code = options.code ?? "invalid_upload_session";
+    this.detail = options.detail ?? INVALID_UPLOAD_SESSION_DETAIL;
   }
+}
+
+/** The manifest entry a zod issue path points into, as the client sent it. */
+function fileAt(
+  value: unknown,
+  path: readonly PropertyKey[],
+): { filename?: unknown; size_bytes?: unknown } | null {
+  if (path[0] !== "files" || typeof path[1] !== "number") return null;
+  const files = (value as { files?: unknown } | null)?.files;
+  const file: unknown = Array.isArray(files) ? files[path[1]] : null;
+  return file !== null && typeof file === "object" ? file : null;
+}
+
+/**
+ * Turn the first schema issue into a refusal. The few a person can act on
+ * (a file too large, empty, or badly named) get their own sentence; any
+ * other shape is a client bug and gets the fixed one.
+ */
+function schemaRefusal(
+  value: unknown,
+  issue: z.core.$ZodIssue | undefined,
+): UploadSessionValidationError {
+  const message = issue?.message ?? "Invalid upload session request";
+  const field = issue?.path[issue.path.length - 1];
+  if (field === "size_bytes" && issue?.code === "too_big") {
+    return new UploadSessionValidationError(message, {
+      status: 413,
+      code: "upload_file_too_large",
+      detail: UPLOAD_FILE_TOO_LARGE_DETAIL,
+    });
+  }
+  const file = issue ? fileAt(value, issue.path) : null;
+  if (
+    field === "size_bytes" &&
+    file?.size_bytes === 0 &&
+    typeof file.filename === "string" &&
+    file.filename.trim()
+  ) {
+    return new UploadSessionValidationError(message, {
+      code: "upload_file_empty",
+      detail: emptyFileDetail(file.filename.trim()),
+    });
+  }
+  if (field === "filename") {
+    return new UploadSessionValidationError(message, {
+      detail: INVALID_FILENAME_DETAIL,
+    });
+  }
+  return new UploadSessionValidationError(message);
 }
 
 export function parseUploadSessionRequest(
@@ -193,17 +268,7 @@ export function parseUploadSessionRequest(
 ): ParsedUploadSessionRequest {
   const parsed = requestSchema.safeParse(value);
   if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const isFileTooLarge =
-      issue?.code === "too_big" && issue.path.includes("size_bytes");
-    throw new UploadSessionValidationError(
-      isFileTooLarge
-        ? "Each uploaded file must be 100 MB or smaller"
-        : (issue?.message ?? "Invalid upload session request"),
-      isFileTooLarge
-        ? { status: 413, code: "upload_file_too_large" }
-        : undefined,
-    );
+    throw schemaRefusal(value, parsed.error.issues[0]);
   }
 
   const seenClientIds = new Set<string>();
@@ -235,16 +300,21 @@ export function parseUploadSessionRequest(
 
     const fileType = documentSuffix(file.filename);
     if (!ALLOWED_DOCUMENT_TYPES.has(fileType)) {
-      throw new UploadSessionValidationError(
-        `Unsupported file type: ${fileType || "unknown"}. Allowed: ${ALLOWED_DOCUMENT_TYPES_LABEL}`,
-      );
+      const reason = `Unsupported file type: ${fileType || "unknown"}. Allowed: ${ALLOWED_DOCUMENT_TYPES_LABEL}`;
+      throw new UploadSessionValidationError(reason, { detail: reason });
     }
 
     expectedTotalBytes += file.size_bytes;
     if (expectedTotalBytes > MAX_UPLOAD_SESSION_TOTAL_BYTES) {
       throw new UploadSessionValidationError(
         "Upload batch exceeds the 2 GB total size limit",
-        { status: 413, code: "upload_batch_too_large" },
+        {
+          status: 413,
+          code: "upload_batch_too_large",
+          detail: `An upload batch must be ${
+            MAX_UPLOAD_SESSION_TOTAL_BYTES / (1024 * 1024 * 1024)
+          } GB or smaller.`,
+        },
       );
     }
 

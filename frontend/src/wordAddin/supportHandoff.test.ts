@@ -8,9 +8,9 @@
  * existed only inside the draft that never opened.
  *
  * The destination is the support mailbox, NOT the web app's /support form:
- * that form posts to a route the backend does not mount, so every submission
- * fails. These tests pin the address to the shared constant so the two can
- * never drift.
+ * that page lives outside the add-in and itself only opens a draft to the
+ * same mailbox. These tests pin the address to the shared constant so the two
+ * can never drift.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -145,7 +145,7 @@ describe("supportHandoffResult", () => {
     });
 
     it("never sends the user to the web support form", () => {
-        // That form posts to a route the backend does not mount.
+        // That page is outside the pane and only drafts an email anyway.
         for (const copied of [true, false]) {
             for (const opened of [true, false]) {
                 const result = supportHandoffResult({ copied, opened, details });

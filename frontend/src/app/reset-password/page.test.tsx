@@ -92,6 +92,38 @@ describe("ResetPasswordPage", () => {
         },
     );
 
+    it("says so when the other devices could not be signed out", async () => {
+        updateAuthPassword.mockResolvedValue({
+            user: { id: "user-1" },
+            sessionsRevoked: false,
+        });
+        render(<ResetPasswordPage />);
+
+        await submitPassword("correct-horse-battery");
+
+        expect(await screen.findByText("Password updated")).toBeInTheDocument();
+        expect(screen.getByRole("status")).toHaveTextContent(
+            "We could not sign out your other devices, so they may still be signed in.",
+        );
+        expect(updateAuthPassword).toHaveBeenCalledWith(
+            "correct-horse-battery",
+            true,
+        );
+    });
+
+    it("says nothing more when the other devices were signed out", async () => {
+        updateAuthPassword.mockResolvedValue({
+            user: { id: "user-1" },
+            sessionsRevoked: true,
+        });
+        render(<ResetPasswordPage />);
+
+        await submitPassword("correct-horse-battery");
+
+        expect(await screen.findByText("Password updated")).toBeInTheDocument();
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
+
     it("retries with the password that was confirmed, not a later edit", async () => {
         let rejectFirst!: (reason: unknown) => void;
         updateAuthPassword
@@ -131,6 +163,59 @@ describe("ResetPasswordPage", () => {
         expect(await screen.findByRole("alert")).toHaveTextContent(
             "Password must be at most 72 UTF-8 bytes. Accented characters and emoji can use more than one byte.",
         );
+    });
+
+    it("keeps the form after a validation error once the fields are cleared", async () => {
+        render(<ResetPasswordPage />);
+
+        const user = await submitPassword("short");
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            "Password must be at least 10 characters.",
+        );
+        await user.clear(screen.getByLabelText("New password"));
+        await user.clear(screen.getByLabelText("Confirm new password"));
+
+        expect(
+            screen.queryByRole("heading", { name: "Reset link unavailable" }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByLabelText("New password")).toBeInTheDocument();
+        expect(screen.getByRole("alert")).toHaveTextContent(
+            "Password must be at least 10 characters.",
+        );
+        expect(updateAuthPassword).not.toHaveBeenCalled();
+    });
+
+    it("keeps the form after a rejected save once the fields are cleared", async () => {
+        updateAuthPassword.mockRejectedValue(
+            Object.assign(new Error("Password is too weak"), {
+                status: 422,
+                code: "weak_password",
+            }),
+        );
+        render(<ResetPasswordPage />);
+
+        const user = await submitPassword("correct-horse-battery");
+        await screen.findByRole("alert");
+        await user.clear(screen.getByLabelText("New password"));
+        await user.clear(screen.getByLabelText("Confirm new password"));
+
+        expect(
+            screen.queryByRole("heading", { name: "Reset link unavailable" }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByLabelText("New password")).toBeInTheDocument();
+    });
+
+    it("shows the unavailable screen, not the form, when there is no session", async () => {
+        getAuthSession.mockResolvedValue(null);
+        render(<ResetPasswordPage />);
+
+        expect(
+            await screen.findByRole("heading", { name: "Reset link unavailable" }),
+        ).toBeInTheDocument();
+        expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
+        expect(
+            screen.getByRole("link", { name: "Request another link" }),
+        ).toHaveAttribute("href", "/forgot-password");
     });
 
     it("blames the connection, not the link, when the request never lands", async () => {

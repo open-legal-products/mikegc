@@ -11,6 +11,10 @@ vi.mock("@/app/components/shared/views/DocxView", () => ({
         createPortal(<button type="button">Viewer menu item</button>, document.body),
 }));
 
+vi.mock("@/app/components/shared/views/PdfView", () => ({
+    PdfView: () => <div data-testid="pdf-view" />,
+}));
+
 const doc: Document = {
     id: "doc-1",
     project_id: "project-1",
@@ -32,11 +36,12 @@ function renderPanel(
         showVersions?: boolean;
         versions?: DocumentVersion[];
         onLoadVersions?: (docId: string) => void;
+        doc?: Document;
     } = {},
 ) {
     render(
         <DocumentSidePanel
-            doc={doc}
+            doc={options.doc ?? doc}
             readOnly={options.readOnly ?? true}
             showVersions={options.showVersions}
             versions={options.versions ?? []}
@@ -146,4 +151,26 @@ it("lists no versions in a read-only panel unless asked", () => {
     renderPanel(vi.fn(), { readOnly: true, onLoadVersions });
     expect(onLoadVersions).not.toHaveBeenCalled();
     expect(screen.queryByText("Versions")).not.toBeInTheDocument();
+});
+
+it("shows a legacy .doc as its PDF rendition once its versions have loaded", () => {
+    // The DOCX viewer cannot parse the binary Word format.
+    renderPanel(vi.fn(), {
+        doc: { ...doc, filename: "lease.doc", file_type: "doc" },
+        versions: [
+            {
+                id: "v1",
+                version_number: 1,
+                source: "upload",
+                created_at: "2026-09-01T00:00:00Z",
+                filename: "lease.doc",
+                file_type: "doc",
+            },
+        ],
+    });
+
+    expect(screen.getByTestId("pdf-view")).toBeInTheDocument();
+    expect(
+        screen.queryByRole("button", { name: "Viewer menu item" }),
+    ).not.toBeInTheDocument();
 });

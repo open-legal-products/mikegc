@@ -429,7 +429,11 @@ export async function updateWordChatModel(
 
   // The chat's organization decides which keys, and so which models, it has.
   const orgId = (chatLookup.value.org_id as string | null | undefined) ?? null;
-  const settings = await getUserModelSettings(args.userId, db, { orgId });
+  // Checks and saves the choice; no provider is called.
+  const settings = await getUserModelSettings(args.userId, db, {
+    orgId,
+    recordUse: false,
+  });
   const resolution = await resolveEffectiveChatModel({
     requested: args.requestedModel,
     chatModel: chatLookup.value.model as string | null,
@@ -1017,7 +1021,7 @@ export async function prepareWordChatStream(
       { timeZone, now: new Date(), userSentAt },
       recordForUser,
     );
-    const skillStore = await buildSkillStore(userId, userEmail, db, orgId);
+    const skillStore = await buildSkillStore(userId, userEmail, db, orgId, lastUser?.skill?.id);
 
     return {
       ok: true,

@@ -105,8 +105,9 @@ workspace.
 `dist:local` produces an ad-hoc signed developer build. A public drag-to-Applications
 download must use `dist:local:signed` with an Apple Developer certificate and
 notarization credentials.
-LibreOffice-dependent document conversions still require LibreOffice; chat,
-PDF/text reading and basic workspace operations do not require it.
+Legacy `.doc` and `.ppt` previews and text extraction still require
+LibreOffice; chat, PDF/text reading, `.docx`/`.pptx` viewing and basic
+workspace operations do not require it.
 
 When hosting the Mike web workspace, the desktop shell provides native menus,
 window-state persistence, in-app downloads, OAuth popups, and a connection
@@ -114,9 +115,14 @@ screen when the server is unreachable.
 
 The shell's bundled pages can change the connection and start the local stack.
 Those operations are denied to the hosted web app and child frames. The local
-frontend's main frame has one additional read-only bridge: it can obtain this
-installation's generated guest credentials for **Continue on this Mac**. A
-normal browser or a remote deployment receives no local guest credentials.
+frontend's main frame has two additional bridges for **Continue on this Mac**:
+it can obtain this installation's generated guest credentials, and it can ask
+the shell to create the local guest account or give an existing one those
+credentials again (so a setup interrupted by a quit or crash finishes on the
+next click). The shell does that against its own local auth service with the
+per-install service key; the page passes no arguments and learns only whether
+it worked. A normal browser or a remote deployment receives no local guest
+credentials and cannot trigger this.
 
 ## Native PostgREST linkage
 
@@ -280,8 +286,8 @@ node scripts/check-app-size.mjs   # the packaged app's size per part, against it
 
 Packaging ships bundles, not dependency trees. `local:stage` bundles the
 backend with esbuild (`scripts/bundle-backend.mjs`): `dist/` holds `main.js`
-(the API and its worker threads) and the parser children `process.js` and
-`googleDriveExtractChild.js`, and `node_modules/` keeps only `pdfjs-dist` and
+(the API and its worker threads) and the parser child `process.js`, and
+`node_modules/` keeps only `pdfjs-dist` and
 the root of `@earendil-works/pi-codemode`, which load files beside their own
 modules, with their dependencies. The license files of the bundled packages ship
 beside the bundle (`dist/THIRD_PARTY_NOTICES.txt` in the backend). The bundles are not
@@ -291,9 +297,9 @@ minified; a stack frame's line in `main.js` follows a `// node_modules/...` or
 Known limits (deliberate v1 scope): password reset by email needs an SMTP
 server, so it's unavailable in local mode (stated on the connect screen);
 LLM calls still need a per-user API key (Settings → API Keys) or a local
-Ollama; docx→pdf renditions activate only if LibreOffice is installed (the
-supervisor auto-detects `/Applications/LibreOffice.app`) — without it the
-product falls back to client-side docx preview, as designed.
+Ollama; legacy `.doc`/`.ppt`→PDF renditions activate only if LibreOffice is
+installed (the supervisor auto-detects `/Applications/LibreOffice.app`).
+`.docx` and `.pptx` are always rendered client-side and never need it.
 
 `local:fetch` also downloads the upstream license/copyright files for the exact
 PostgreSQL, native packager, PostgREST and GoTrue versions, even when their binaries

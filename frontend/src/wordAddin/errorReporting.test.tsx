@@ -117,8 +117,8 @@ describe("add-in notify", () => {
         // "Contact support" is an ACTION now, not a `mailto:` anchor: desktop
         // Word refuses to follow a link out of the pane, so the old anchor
         // did nothing there and took the request id with it. The destination
-        // is still the support mailbox — the web app's /support form posts to
-        // a route the backend does not mount.
+        // is still the support mailbox, which the web app's /support form
+        // also only opens a draft to.
         const writeText = vi.fn().mockResolvedValue(undefined);
         Object.defineProperty(navigator, "clipboard", {
             value: { writeText },

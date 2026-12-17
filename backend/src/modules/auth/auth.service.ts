@@ -12,6 +12,7 @@
 // The cookie/session primitives themselves stay in lib/authSession and
 // lib/authHandoff because middleware/auth depends on them.
 
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
   PASSWORD_MAX_LENGTH,
@@ -29,6 +30,21 @@ import { ssoConfiguration } from "../../lib/ssoConfig";
 // ---------------------------------------------------------------------------
 
 export const emailSchema = z.string().trim().email().max(320);
+
+/**
+ * A one-way key for the mailbox an anonymous request would have Auth mail,
+ * or null when `value` is not an address. Lower-cased as Auth stores it, and
+ * without a "+tag", which reaches the same mailbox. For rate limiting only:
+ * the address itself never enters a limiter store.
+ */
+export function authMailboxKey(value: unknown): string | null {
+  const parsed = emailSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const address = parsed.data.toLowerCase();
+  const at = address.lastIndexOf("@");
+  const mailbox = address.slice(0, at).replace(/\+.*$/, "") + address.slice(at);
+  return createHash("sha256").update(mailbox).digest("hex");
+}
 
 /**
  * The 72 is bcrypt's limit on its INPUT IN BYTES, not in characters. A
@@ -73,10 +89,12 @@ export const credentialsSchema = z.object({
   email: emailSchema,
   password: z.string().min(1).max(4096),
 });
-/** Sign-up applies the length policy; login accepts whatever was set. */
+/** First-run setup applies the length policy; login accepts whatever was set. */
 export const signupSchema = credentialsSchema.extend({
   password: passwordField(PASSWORD_MIN_LENGTH),
 });
+/** Sign-up takes an address only; the password is set after confirming it. */
+export const signupEmailSchema = z.object({ email: emailSchema });
 export const handoffRequestIdSchema = z
   .string()
   .trim()
@@ -156,14 +174,45 @@ export function signInWithPassword(
   return client.auth.signInWithPassword(credentials);
 }
 
-export function signUpWithPassword(
+/** Where a sign-up's confirmation link lands: the page that sets the password. */
+export const SIGNUP_PASSWORD_PATH = "/signup/password";
+
+/**
+ * The password of an account nobody has chosen one for yet: 256 random bits
+ * as 43 base64url characters, then one character of each class.
+ *
+ * Auth can be configured to require a lowercase letter, an uppercase letter,
+ * a digit and a symbol (GOTRUE_PASSWORD_REQUIRED_CHARACTERS, "Password
+ * requirements" in the Supabase dashboard). Random base64url text has a
+ * symbol ("-" or "_") only by chance, so about one value in four was refused
+ * as weak, on a form with no password field to correct. The fixed ending
+ * adds nothing to guess and takes nothing away: the strength is all in the
+ * random part. 47 bytes, under the 72 that bcrypt accepts.
+ */
+function placeholderPassword(): string {
+  return `${randomBytes(32).toString("base64url")}aA1-`;
+}
+
+/**
+ * Start a sign-up for an address. Nobody chooses a password here.
+ *
+ * GoTrue keeps the first password of an unconfirmed account when the same
+ * address signs up again, so a password taken at sign-up could belong to
+ * someone who never saw the mailbox. The pending account instead gets a
+ * random password that is never returned or stored, and the person who opens
+ * the mailed link chooses theirs on /signup/password, signed in by that link.
+ * Until then no one can sign in to the account with a password.
+ */
+export function signUpWithEmail(
   client: SupabaseClient,
-  credentials: Credentials,
+  email: string,
   emailRedirectTo: string,
 ) {
   return client.auth.signUp({
-    ...credentials,
-    options: { emailRedirectTo },
+    email,
+    password: placeholderPassword(),
+    // Sends the app back to /signup/password until one is chosen.
+    options: { emailRedirectTo, data: { password_pending: true } },
   });
 }
 
@@ -238,8 +287,65 @@ export async function currentUser(
   return { user: data.user, error };
 }
 
-export function signOut(client: SupabaseClient, scope: "global" | "local") {
-  return client.auth.signOut({ scope });
+/**
+ * End this device's session. auth-js reads a 401, 403 or 404 from Auth as
+ * "already signed out" and returns no error, and it returns none when there
+ * is no session to end. For one device that is the truth: it is signed out.
+ * It says nothing about any other session, so ending every session goes
+ * through signOutEverywhere below.
+ */
+export function signOut(client: SupabaseClient) {
+  return client.auth.signOut({ scope: "local" });
+}
+
+/**
+ * Whether Auth confirmed that every session of the account was ended.
+ * `cause` is what stopped it, or null when the request carried no session to
+ * revoke with (nothing was asked of Auth, so nothing failed there).
+ */
+export type SignOutEverywhereResult =
+  | { revoked: true }
+  | { revoked: false; cause: unknown };
+
+/**
+ * End every session of the signed-in account, and say whether Auth did it.
+ *
+ * `auth.signOut({ scope: "global" })` cannot answer that. It returns
+ * `error: null` when Auth refused the request with 401, 403 or 404 and when
+ * it had no access token to send, and in none of those cases was another
+ * session ended. So the revoke is sent through the same client's
+ * `admin.signOut`, the call `signOut` itself makes, which returns Auth's
+ * answer unfiltered. It carries the user's own access token and the
+ * publishable key, never a service-role key.
+ *
+ * Anything but an accepted request is "not confirmed". This device is then
+ * signed out on its own, so "you are signed out on this device" holds
+ * whatever became of the rest.
+ */
+export async function signOutEverywhere(
+  client: SupabaseClient,
+): Promise<SignOutEverywhereResult> {
+  let cause: unknown = null;
+  try {
+    const { data, error: sessionError } = await client.auth.getSession();
+    const accessToken = data.session?.access_token;
+    if (accessToken) {
+      const { error } = await client.auth.admin.signOut(accessToken, "global");
+      if (!error) return { revoked: true };
+      cause = error;
+    } else {
+      cause = sessionError ?? null;
+    }
+  } catch (error) {
+    cause = error;
+  }
+  try {
+    await signOut(client);
+  } catch {
+    // The caller clears this device's cookies either way, and `cause`
+    // already says why the other sessions are not confirmed ended.
+  }
+  return { revoked: false, cause };
 }
 
 export function updateEmail(
@@ -251,7 +357,7 @@ export function updateEmail(
 }
 
 export function updatePassword(client: SupabaseClient, password: string) {
-  return client.auth.updateUser({ password });
+  return client.auth.updateUser({ password, data: { password_pending: false } });
 }
 
 export function listMfaFactors(client: SupabaseClient) {

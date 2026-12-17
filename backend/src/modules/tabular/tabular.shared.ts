@@ -192,6 +192,12 @@ export async function validateSelectedModel(
     db: Db,
     /** The review's organization, whose keys it then runs on. */
     orgId?: string | null,
+    /**
+     * `recordUse: false` when the model is only checked and saved on the
+     * review and the returned keys run nothing
+     * (lib/providerCredentials/store.ts).
+     */
+    options: { recordUse?: boolean } = {},
 ): Promise<ValidatedModel | ModelValidationFailure> {
     const requested = resolveModel(
         typeof model === "string" ? model.trim() : "",
@@ -237,6 +243,7 @@ export async function validateSelectedModel(
 
     const { api_keys: apiKeys } = await getUserModelSettings(userId, db, {
         orgId,
+        recordUse: options.recordUse,
     });
     const missingKey = missingModelApiKey(selected, apiKeys);
     if (missingKey) {

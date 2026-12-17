@@ -43,8 +43,15 @@ export type UploadFailure =
 
 export type UploadResult<T> = { ok: true; data: T } | UploadFailure;
 
-/** Outcome of a guard that has nothing to return but success. */
-export type UploadOutcome = { ok: true } | UploadFailure;
+/**
+ * A skill asset inherits the workspace of the skill we authorized.
+ * `intakeAttachment` marks a document whose edit right comes from its intake
+ * request being open, which the worker must have confirmed again at the
+ * moment it writes (see IntakeUploadWrite in the documents module).
+ */
+export type UploadOutcome =
+  | { ok: true; skillId?: string | null; skillOrgId?: string | null; intakeAttachment?: boolean }
+  | UploadFailure;
 
 export function failure(
   status: number,

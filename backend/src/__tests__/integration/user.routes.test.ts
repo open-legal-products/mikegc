@@ -1066,7 +1066,7 @@ describe("user.routes", () => {
 
     });
 
-    // ── PUT /user/api-keys/:provider (crypto + MFA guard) ─────────────────
+    // ── PUT /user/api-keys/:provider (crypto, no MFA step-up) ─────────────
     describe("PUT /user/api-keys/:provider", () => {
         it("stores the key via the encryption helper and returns status", async () => {
             const res = await request(app)
@@ -1974,6 +1974,31 @@ describe("user.routes", () => {
             // Sessions are revoked immediately all the same: the account is
             // unusable from the moment this returns.
             expect(adminSignOut).toHaveBeenCalledWith("test-token", "global");
+        });
+
+        // auth-js returns a refused revoke as { error } and does not throw.
+        it.each(["resolved", "rejected"])("DELETE /user/account reports a session revoke that %s with an error, and still answers 204", async (mode) => {
+            supabaseState.tables.db_jobs = {
+                data: { id: "job-1" },
+                error: null,
+            };
+            const cause = Object.assign(new Error("session not found"), { status: 403 });
+            if (mode === "resolved") adminSignOut.mockResolvedValue({ data: null, error: cause });
+            else adminSignOut.mockRejectedValue(cause);
+            const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+            const res = await request(app)
+                .delete("/user/account")
+                .set(...AUTH);
+
+            // The deletion was accepted, and requireAuth already refuses the
+            // account; the revoke that did not happen is a warning.
+            expect(res.status).toBe(204);
+            const failure = reportedFailure();
+            expect(failure.kind).toBe("account.delete_failed");
+            expect(failure.cause).toBe(cause);
+            expect(reportError.mock.calls[0]?.[1]).toMatchObject({ level: "warning" });
+            consoleError.mockRestore();
         });
 
         // SOLE-ADMIN REFUSAL. Deleting this account would either hand the

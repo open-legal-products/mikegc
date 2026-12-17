@@ -2,7 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AuthApiError, login, signup } from "@/app/lib/authApi";
+import {
+    AuthApiError,
+    login,
+} from "@/app/lib/authApi";
 import { completeUserOnboarding, getUserProfile } from "@/app/lib/mikeApi";
 import {
     InputUI,
@@ -35,6 +38,17 @@ import {
 } from "@/app/lib/authMessages";
 
 /**
+ * Every wrong email, wrong password and unknown account reads the same, so
+ * the sentence cannot tell anyone which addresses have accounts. Its second
+ * half is for people who never finished signing up: an address that was
+ * never confirmed, or confirmed without choosing a password, has no password
+ * to log in with, and "Forgot password?" sets one in both cases.
+ */
+const WRONG_CREDENTIALS_MESSAGE =
+    `${AUTH_ERROR_MESSAGES.invalid_credentials} If you never finished ` +
+    "signing up, choose \u201cForgot password?\u201d to set your password.";
+
+/**
  * The shared auth table (`@/app/lib/authMessages`) with this screen's
  * deltas. Anything not listed falls through to `describeError`, which
  * classifies by status (429, 5xx) or by the failure itself (offline,
@@ -42,9 +56,10 @@ import {
  * again" without saying what happened.
  */
 const LOGIN_ERROR_MESSAGES = authMessages({
+    invalid_credentials: WRONG_CREDENTIALS_MESSAGE,
     // Same text as invalid_credentials: saying "no such account" would let
     // anyone test which addresses are registered.
-    user_not_found: AUTH_ERROR_MESSAGES.invalid_credentials,
+    user_not_found: WRONG_CREDENTIALS_MESSAGE,
     // Here the account exists; it is this sign-in route that is closed.
     signup_disabled: "This account can't be used to log in.",
     validation_failed: "Enter your email address and password.",
@@ -79,6 +94,11 @@ declare global {
     interface Window {
         mikeDesktop?: {
             guestCredentials?: () => Promise<GuestCredentials | null>;
+            /**
+             * Has the shell create the guest account, or give an existing one
+             * the shell's password again. True when it may now sign in.
+             */
+            provisionGuestAccount?: () => Promise<boolean>;
         };
     }
 }
@@ -208,21 +228,18 @@ export default function LoginPage() {
                 ) {
                     throw loginError;
                 }
-                // First use: the guest account doesn't exist yet. Local mode
-                // autoconfirms signups, so /signup returns a session directly
-                // and requiresEmailConfirmation is false; if a deployment ever
-                // did require confirmation there is no inbox to confirm from,
-                // so surface that as an error rather than a dead end.
-                const result = await signup(
-                    guest.email,
-                    guest.password,
-                    "/onboarding/profile",
-                );
-                if (result.requiresEmailConfirmation) {
-                    throw new Error(
-                        "Guest sign-in needs an auto-confirming local stack.",
-                    );
+                // The guest account doesn't exist yet, or an earlier
+                // attempt stopped before it had this password. The shell
+                // creates or repairs it itself, in one step that can be
+                // repeated: signing up from here and setting the password
+                // in a second request left the account locked whenever the
+                // app quit between the two, with no inbox to recover from.
+                const provisioned =
+                    await window.mikeDesktop?.provisionGuestAccount?.();
+                if (!provisioned) {
+                    throw new Error("The local guest account could not be set up.");
                 }
+                await login(guest.email, guest.password);
             }
             // A local workspace needs no cloud account or practice questionnaire.
             // These optional details remain editable in Settings.

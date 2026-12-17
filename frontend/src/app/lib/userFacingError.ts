@@ -341,6 +341,7 @@ export function notifyPartialFailure(
 const USER_SIDE_UPLOAD_CODES: ReadonlySet<string> = new Set([
     "too_many_files",
     "upload_file_too_large",
+    "upload_file_empty",
     "upload_batch_too_large",
     "document_changed",
     "upload_target_busy",

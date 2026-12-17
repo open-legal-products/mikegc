@@ -1,5 +1,6 @@
 import type { Db } from "../../lib/supabase";
 import { intakeRequestWorkspace } from "../intake/intake.service";
+import type { SkillStore } from "./engine/types";
 
 const NEW_CHAT_ONLY = {
     ok: false as const,
@@ -95,4 +96,23 @@ export async function linkChatToIntake(
         status: 409,
         detail: "This chat was just linked to another request. Start a new chat to process this one.",
     };
+}
+
+/**
+ * A chat that works on an intake request reads the requester's words and
+ * files every turn, and they come from outside the workspace. A connector
+ * write (MCP, Google Drive, Gmail, Calendar) the model asks for there waits
+ * for the user's approval whatever their connector setting says, the rule a
+ * colleague's skill already brings (see requiresWriteApproval).
+ *
+ * It follows the chat's link, not whether this person can still read the
+ * request: earlier turns keep what they read of it. The mark sits on the
+ * turn's skill store because that is what every batch and delegated call of
+ * one answer shares.
+ */
+export function guardIntakeChatWrites(
+    skillStore: SkillStore,
+    intakeRequestId: string | null,
+): void {
+    if (intakeRequestId) skillStore.outsideContent = true;
 }

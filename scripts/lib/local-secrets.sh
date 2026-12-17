@@ -198,6 +198,26 @@ fill_placeholder_secrets() {
     done
 }
 
+# The bundled object store's root credentials, which docker-compose.yml reads
+# from the compose-root .env. Unset or empty, Compose falls back to RustFS's
+# published default pair, which is replaced here too. RustFS takes its root
+# keys from the environment on every start, so new ones also work against an
+# existing storage volume.
+generate_storage_credentials() {
+    local file=$1
+    local pair key value
+    for pair in STORAGE_ACCESS_KEY=10 STORAGE_SECRET_KEY=20; do
+        key=${pair%%=*}
+        if secret_unset "$file" "$key" rustfsadmin; then
+            value=$(openssl rand -hex "${pair#*=}") || return 1
+            set_kv "$file" "$key" "$value"
+            echo "$key: generated"
+        else
+            echo "$key: already set, left alone"
+        fi
+    done
+}
+
 generate_secrets() {
     local file=$1
     local pair key value
@@ -211,4 +231,94 @@ generate_secrets() {
             echo "$key: already set, left alone"
         fi
     done
+}
+
+# --- object storage for the local e2e stack --------------------------------
+#
+# scripts/e2e-local-stack.sh gives a checkout with no storage a RustFS
+# container and writes that container's endpoint, keys and bucket into
+# backend/.env. These are the values it writes, and the marker it leaves
+# beside them so a later run can tell its own configuration from a
+# developer's store that happens to listen on the same port.
+E2E_STORAGE_CONTAINER=mike-e2e-storage
+E2E_STORAGE_ENDPOINT=http://localhost:9000
+E2E_STORAGE_KEY=rustfsadmin
+E2E_STORAGE_BUCKET=mike
+E2E_STORAGE_MARKER=MIKE_E2E_STORAGE_CONTAINER
+E2E_STORAGE_PLACEHOLDER_ENDPOINT=https://your-account-id.r2.cloudflarestorage.com
+
+# Succeeds when KEY in FILE holds nobody's credential: it is missing, empty,
+# the template's PLACEHOLDER, or the published RustFS default the suite uses.
+e2e_storage_key_free() {
+    secret_unset "$1" "$2" "$3" || [ "$(env_value "$1" "$2")" = "$E2E_STORAGE_KEY" ]
+}
+
+# Whose storage FILE (a backend/.env) describes. Prints one of:
+#   placeholder  nothing usable is configured: the template's values, or none.
+#   suite        the configuration this script wrote, unchanged.
+#   own          anything else. It belongs to whoever wrote it and must be
+#                left exactly as it is, container, keys and bucket included.
+#
+# The endpoint alone decides nothing: http://localhost:9000 is where RustFS
+# and MinIO listen by default, so a developer's own store looks the same.
+# The configuration is the suite's only when all four values are the ones
+# the suite writes AND either its marker is in the file or (for a checkout
+# set up before the marker existed) its named container is on this machine.
+e2e_storage_config() {
+    local file=$1
+    if ! secret_unset "$file" STORAGE_DRIVER ""; then
+        echo own
+        return 0
+    fi
+    if secret_unset "$file" R2_ENDPOINT_URL "$E2E_STORAGE_PLACEHOLDER_ENDPOINT"; then
+        # Keys beside an unset endpoint are still somebody's credentials,
+        # unless they are the template's or the suite's own (a run that was
+        # stopped while writing them: the endpoint is written last).
+        if e2e_storage_key_free "$file" R2_ACCESS_KEY_ID your-r2-access-key &&
+            e2e_storage_key_free "$file" R2_SECRET_ACCESS_KEY your-r2-secret-key; then
+            echo placeholder
+        else
+            echo own
+        fi
+        return 0
+    fi
+    if [ "$(env_value "$file" R2_ENDPOINT_URL)" = "$E2E_STORAGE_ENDPOINT" ] &&
+        [ "$(env_value "$file" R2_ACCESS_KEY_ID)" = "$E2E_STORAGE_KEY" ] &&
+        [ "$(env_value "$file" R2_SECRET_ACCESS_KEY)" = "$E2E_STORAGE_KEY" ] &&
+        [ "$(env_value "$file" R2_BUCKET_NAME)" = "$E2E_STORAGE_BUCKET" ]; then
+        if [ "$(env_value "$file" "$E2E_STORAGE_MARKER")" = "$E2E_STORAGE_CONTAINER" ] ||
+            [ -n "$(docker ps -aq --filter "name=^${E2E_STORAGE_CONTAINER}$" 2>/dev/null)" ]; then
+            echo suite
+            return 0
+        fi
+    fi
+    echo own
+}
+
+# Start the suite's storage container unless it is already running. Fails
+# when it cannot be started, for instance because something else holds the
+# port.
+start_e2e_storage_container() {
+    [ -z "$(docker ps -q --filter "name=^${E2E_STORAGE_CONTAINER}$")" ] || return 0
+    docker start "$E2E_STORAGE_CONTAINER" >/dev/null 2>&1 ||
+        docker run -d --name "$E2E_STORAGE_CONTAINER" -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_VOLUMES=/data \
+            -e RUSTFS_ADDRESS=0.0.0.0:9000 \
+            -e RUSTFS_CONSOLE_ENABLE=false \
+            -e RUSTFS_ACCESS_KEY="$E2E_STORAGE_KEY" \
+            -e RUSTFS_SECRET_KEY="$E2E_STORAGE_KEY" \
+            rustfs/rustfs:latest >/dev/null
+}
+
+# Point FILE at the suite's storage container and mark the configuration as
+# the suite's own. Only for a file e2e_storage_config calls placeholder or
+# suite. The endpoint goes last: stopped part-way, the file still reads as
+# placeholder and the next run finishes the job.
+write_e2e_storage_config() {
+    local file=$1
+    set_kv "$file" "$E2E_STORAGE_MARKER" "$E2E_STORAGE_CONTAINER" &&
+        set_kv "$file" R2_ACCESS_KEY_ID "$E2E_STORAGE_KEY" &&
+        set_kv "$file" R2_SECRET_ACCESS_KEY "$E2E_STORAGE_KEY" &&
+        set_kv "$file" R2_BUCKET_NAME "$E2E_STORAGE_BUCKET" &&
+        set_kv "$file" R2_ENDPOINT_URL "$E2E_STORAGE_ENDPOINT"
 }

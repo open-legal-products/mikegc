@@ -2,8 +2,11 @@
 // organization-owned documents only; the intake loader also accepts member
 // uploads after verifying the request association and document scope.
 
-import { extractDocxBodyText, type EditInput } from "../../lib/docxTrackedChanges";
+import type { EditInput } from "../../lib/docxTrackedChanges";
 import { loadActiveVersion } from "../../lib/documentVersions";
+import { ExtractionParseError } from "../../lib/extraction/failure";
+import { withBackgroundExtraction } from "../../lib/extraction/isolated";
+import { ExtractionLimitError } from "../../lib/extraction/limits";
 import { downloadFile } from "../../lib/storage";
 import type { Db } from "../../lib/supabase";
 import { writeTrackedEdits, type TrackedEditsResult } from "./documents.trackedEdits";
@@ -75,7 +78,17 @@ export async function readOrgDocumentText(
   if (doc.isDocx) {
     const raw = await downloadFile(doc.version.storagePath);
     if (!raw) return { status: "unavailable" };
-    return { status: "ready", text: await extractDocxBodyText(Buffer.from(raw)) };
+    // In the isolated parser, with its memory limit and deadline, never in
+    // the job worker every organization shares: the file may have arrived
+    // by email or chat. One the parser refuses or cannot finish is unread.
+    try {
+      const text = await withBackgroundExtraction({}, (extract) => extract("docxText", raw));
+      return { status: "ready", text };
+    } catch (error) {
+      if (error instanceof ExtractionLimitError || error instanceof ExtractionParseError)
+        return { status: "unavailable" };
+      throw error;
+    }
   }
   const { data, error } = await db
     .from("document_version_texts")

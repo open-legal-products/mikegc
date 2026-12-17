@@ -15,6 +15,7 @@ import {
     requeueStalledIntakeDeliveries,
 } from "../modules/intake/intake.service";
 import { log } from "../lib/log";
+import { deleteIdleStoredCredentials } from "../lib/storedCredentials";
 
 /** Isolate timer-driven work just as the queue runner isolates each job. */
 function runSweep<T>(operation: Operation, work: () => Promise<T>): Promise<T | undefined> {
@@ -58,5 +59,6 @@ export async function runStaleWorkSweep(
     await runSweep("maintenance.intake_deliveries", () => requeueStalledIntakeDeliveries(db));
     // Toasts nobody collected within a day are never shown.
     await runSweep("maintenance.intake_notifications", () => expireIntakeNotifications(db));
+    await runSweep("maintenance.idle_credentials", () => deleteIdleStoredCredentials(db));
     return { documents: documents ?? 0, cells: cells ?? 0 };
 }

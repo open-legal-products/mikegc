@@ -47,8 +47,9 @@ try {
     assert.deepEqual(await page.evaluate(async () => ({
       fileAccess: typeof window.mikeDesktop?.fileAccess,
       guest: await window.mikeDesktop?.guestCredentials?.(),
+      provisioned: await window.mikeDesktop?.provisionGuestAccount?.(),
       server: await window.mikeDesktop?.setServerUrl?.("http://127.0.0.1:9"),
-    })), { fileAccess: "undefined", guest: null, server: origin }, "the server's page cannot use the shell's own channels");
+    })), { fileAccess: "undefined", guest: null, provisioned: false, server: origin }, "the server's page cannot use the shell's own channels");
   };
 
   // First launch: the connection screen, empty, with nothing to run locally.

@@ -25,6 +25,7 @@ import type { InboundRow } from "./intake.inboundStore";
 import { MAX_CLARIFY_ROUNDS, stableId } from "./intake.clarify";
 import {
   MAX_ATTACHMENT_BYTES,
+  MAX_MESSAGE_CHARS,
   cleanText,
   clip,
   replyPayload,
@@ -104,7 +105,7 @@ async function slackReply(
     ts: payload.ts,
   });
   if (!message) return null;
-  const raw = cleanText(message.text ?? "");
+  const raw = clip(cleanText(message.text ?? ""), MAX_MESSAGE_CHARS);
   const ids = [...new Set([payload.user, ...mentionedUsers(raw)])].slice(0, 20);
   const names = new Map<string, string>();
   let author: { name: string | null; email: string | null } = { name: null, email: null };

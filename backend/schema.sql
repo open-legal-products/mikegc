@@ -658,16 +658,24 @@ create table if not exists public.user_api_keys (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   provider text not null check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
-  encrypted_key text not null,
-  iv text not null,
-  auth_tag text not null,
+  -- Null only on a disabled key whose secret the idle cleanup erased: the
+  -- row stays as its owner's "off" switch for the provider
+  -- (20261215_07_stored_credential_last_used.sql).
+  encrypted_key text,
+  iv text,
+  auth_tag text,
   enabled boolean not null default true,
+  constraint user_api_keys_enabled_has_key
+    check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null)),
   -- Non-secret companion to the key: {"region": ...} for Bedrock,
   -- {"endpoint": ...} for Azure OpenAI and Azure AI Foundry,
   -- {"location": ...} for Vertex AI, {"baseUrl": ...} for a custom
   -- OpenAI-compatible endpoint. Null for single-value keys.
   settings jsonb constraint user_api_keys_settings_check
     check (settings is null or jsonb_typeof(settings) = 'object'),
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique(user_id, provider)
@@ -694,15 +702,23 @@ create table if not exists public.org_api_keys (
   provider text not null
     constraint org_api_keys_provider_check
     check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
-  encrypted_key text not null,
-  iv text not null,
-  auth_tag text not null,
+  -- Null only on a disabled key whose secret the idle cleanup erased: the
+  -- row stays as its owner's "off" switch for the provider
+  -- (20261215_07_stored_credential_last_used.sql).
+  encrypted_key text,
+  iv text,
+  auth_tag text,
   enabled boolean not null default true,
+  constraint org_api_keys_enabled_has_key
+    check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null)),
   settings jsonb constraint org_api_keys_settings_check
     check (settings is null or jsonb_typeof(settings) = 'object'),
   -- Who saved the key last. Provenance for the organization's admins; the
   -- key outlives the account.
   updated_by uuid references auth.users(id) on delete set null,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique(org_id, provider)
@@ -971,6 +987,9 @@ create table if not exists public.user_mcp_connectors (
   encrypted_auth_config text,
   auth_config_iv text,
   auth_config_tag text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint user_mcp_connectors_workspace_member_fkey
@@ -1629,6 +1648,7 @@ create index if not exists document_edits_version_id_idx
 
 create table if not exists public.skills (
   archived_at timestamptz,
+  creator_authored boolean not null default false,
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
   title text not null,
@@ -4290,6 +4310,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
+  capped_user_ids uuid[];
   candidate_ids uuid[];
   candidate record;
   active_user_jobs integer;
@@ -4303,6 +4324,23 @@ begin
     raise exception using errcode = '22023', message = 'invalid_upload_worker_claim';
   end if;
 
+  -- Users already at the running cap cannot be given another job now, so
+  -- their jobs stay out of the candidate window: the window holds only work
+  -- a worker may claim, and one user's queue cannot hold up everyone
+  -- else's. Live leases are few (about one per worker), so this counts them
+  -- once per user, not once per ready job. It is only a filter: the loop
+  -- below still decides the cap under the per-user lock.
+  select coalesce(array_agg(user_id), '{}')
+    into capped_user_ids
+  from (
+    select user_id
+    from public.upload_processing_jobs
+    where status = 'running'
+      and locked_at > now() - make_interval(secs => target_lease_seconds)
+    group by user_id
+    having count(*) >= target_max_running_per_user
+  ) as capped;
+
   -- Bound the candidate set BEFORE the per-row fairness work. The lateral
   -- running-count below sits under a sort, so without this cap every ready
   -- job pays a count on every poll of every worker even when nothing is
@@ -4314,6 +4352,7 @@ begin
     select id
     from public.upload_processing_jobs
     where attempts < 3
+      and user_id <> all(capped_user_ids)
       and ((
         status = 'queued'
         and available_at <= now()
@@ -6971,6 +7010,30 @@ create trigger tabular_reviews_cleanup_direct_grants after insert or update of p
 create trigger skills_cleanup_direct_grants after insert or update of org_id
   on public.skills for each row execute procedure public.cleanup_inherited_direct_grants();
 
+-- Backend-only tables without an `enable row level security` beside their
+-- definition get it here. No policies exist, so anon and authenticated stay
+-- denied even if a table privilege is granted to them by mistake; service_role
+-- and the table owner bypass RLS.
+alter table public.chat_messages enable row level security;
+alter table public.chats enable row level security;
+alter table public.document_edits enable row level security;
+alter table public.document_versions enable row level security;
+alter table public.documents enable row level security;
+alter table public.hidden_skills enable row level security;
+alter table public.library_folders enable row level security;
+alter table public.mike_skill_assets enable row level security;
+alter table public.mike_skills enable row level security;
+alter table public.project_subfolders enable row level security;
+alter table public.projects enable row level security;
+alter table public.skill_addons enable row level security;
+alter table public.skill_shares enable row level security;
+alter table public.skills enable row level security;
+alter table public.tabular_cells enable row level security;
+alter table public.tabular_review_chat_messages enable row level security;
+alter table public.tabular_review_chats enable row level security;
+alter table public.tabular_reviews enable row level security;
+alter table public.user_profiles enable row level security;
+
 revoke all on public.user_profiles from anon, authenticated;
 revoke all on public.organizations from anon, authenticated;
 revoke all on public.org_members from anon, authenticated;
@@ -7775,6 +7838,9 @@ CREATE TABLE IF NOT EXISTS public.user_google_drive_tokens (
   disabled_tools text[] NOT NULL DEFAULT '{}',
   -- The Google account this connection signed in as; display only.
   account_email text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT user_google_drive_tokens_pkey PRIMARY KEY (id),
@@ -7880,6 +7946,12 @@ create table if not exists public.user_google_workspace_tokens (
   require_write_approval boolean not null default true,
   read_only boolean not null default false,
   disabled_tools text[] not null default '{}',
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
+  -- When the grant was last connected again or its settings changed, so
+  -- the idle cleanup never deletes one somebody has just touched.
+  updated_at timestamptz not null default now(),
   constraint user_google_workspace_tokens_pkey primary key (id),
   constraint user_google_workspace_tokens_workspace_key
     unique nulls not distinct (user_id, org_id, provider),
@@ -7925,7 +7997,8 @@ begin
     grant_id = gen_random_uuid(), account_email = excluded.account_email, account_id = excluded.account_id, encrypted_access_token = excluded.encrypted_access_token,
     access_token_iv = excluded.access_token_iv, access_token_tag = excluded.access_token_tag,
     encrypted_refresh_token = excluded.encrypted_refresh_token, refresh_token_iv = excluded.refresh_token_iv, refresh_token_tag = excluded.refresh_token_tag,
-    scope = excluded.scope, expires_at = excluded.expires_at, write_enabled = excluded.write_enabled;
+    scope = excluded.scope, expires_at = excluded.expires_at, write_enabled = excluded.write_enabled,
+    updated_at = now();
   return true;
 end;
 $$;
@@ -7962,6 +8035,9 @@ create table if not exists public.user_courtlistener_connections (
   encrypted_key text,
   iv text,
   auth_tag text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint user_courtlistener_connections_key_check check (
@@ -12338,6 +12414,107 @@ returns boolean language sql stable set search_path = public, pg_temp as $$
       and public.intake_can_read(p_org, p_actor, r.id))
 $$;
 
+-- A queued upload to an intake request is authorised before its file is
+-- copied and converted, and the worker wrote the version afterwards through
+-- create_document_version, which checks only that the document exists. A
+-- request resolved or cancelled meanwhile still gained the version, and an
+-- uploader removed from the organization meanwhile still added the document.
+--
+-- These functions take the locks every request command takes (the
+-- organization, then the request), ask the intake rule again and write the
+-- version in the same transaction. A refusal returns {"refused": true} and
+-- writes nothing; the worker then removes the files it staged.
+
+-- Whether p_actor may still write p_document's file, decided under the locks
+-- request commands and member removal take. p_require_open is the rule for
+-- changing an attachment (intake_document_editable: an open request the actor
+-- can read). Without it the rule is the one for adding an attachment
+-- (intake_attach_document: a request the actor can read, in any state, since
+-- documents are added with a resolution too).
+create or replace function public.intake_lock_document_write(p_actor uuid, p_document uuid, p_require_open boolean)
+returns boolean language plpgsql set search_path = public, pg_temp as $$
+declare v_org uuid;
+begin
+  select d.org_id into v_org from public.documents d
+    where d.id = p_document and d.library_kind = 'intake_attachment';
+  if v_org is null then return false; end if;
+  perform 1 from public.organizations where id = v_org and deleted_at is null for update;
+  if not found then return false; end if;
+  perform 1 from public.intake_requests r where r.org_id = v_org and r.id in (
+    select l.request_id from public.intake_request_documents l
+      where l.document_id = p_document and l.org_id = v_org) for update;
+  if p_require_open then
+    return public.intake_document_editable(v_org, p_actor, p_document);
+  end if;
+  return exists(select 1 from public.intake_request_documents l
+    where l.document_id = p_document and l.org_id = v_org
+      and public.intake_can_read(v_org, p_actor, l.request_id));
+end $$;
+
+-- The upload worker's version write for an intake attachment: the first
+-- version of a document being added (p_require_open false) or a further
+-- version of an existing one (true). A retry of a version that was already
+-- committed returns it, whatever has happened to the request since.
+create or replace function public.create_intake_upload_version(
+  p_actor uuid, p_document uuid, p_version jsonb, p_require_open boolean default true)
+returns jsonb language plpgsql set search_path = public, pg_temp as $$
+begin
+  if not exists(select 1 from public.documents where id = p_document) then
+    raise exception 'document_not_found' using errcode = 'P0002';
+  end if;
+  if exists(select 1 from public.document_versions v
+      where v.id = (p_version->>'id')::uuid and v.document_id = p_document and v.deleted_at is null) then
+    return jsonb_build_object('version', public.create_document_version(p_document, p_version, true));
+  end if;
+  if not public.intake_lock_document_write(p_actor, p_document, p_require_open) then
+    return jsonb_build_object('refused', true);
+  end if;
+  return jsonb_build_object('version', public.create_document_version(p_document, p_version, true));
+end $$;
+
+-- The upload worker's in-place replacement of an intake attachment's version
+-- (an editor save). Only the keys present in p_patch change. With
+-- p_check_expected the version must still hold the bytes the save was based
+-- on; a version that no longer matches returns {"version": null}.
+create or replace function public.replace_intake_upload_version(
+  p_actor uuid, p_document uuid, p_version uuid, p_patch jsonb,
+  p_check_expected boolean default false, p_expected_storage_path text default null,
+  p_expected_content_sha256 text default null)
+returns jsonb language plpgsql set search_path = public, pg_temp as $$
+declare v public.document_versions;
+begin
+  if not public.intake_lock_document_write(p_actor, p_document, true) then
+    return jsonb_build_object('refused', true);
+  end if;
+  update public.document_versions x set
+    storage_path = case when p_patch ? 'storage_path' then p_patch->>'storage_path' else x.storage_path end,
+    pdf_storage_path = case when p_patch ? 'pdf_storage_path' then p_patch->>'pdf_storage_path' else x.pdf_storage_path end,
+    filename = case when p_patch ? 'filename' then p_patch->>'filename' else x.filename end,
+    file_type = case when p_patch ? 'file_type' then p_patch->>'file_type' else x.file_type end,
+    size_bytes = case when p_patch ? 'size_bytes' then (p_patch->>'size_bytes')::integer else x.size_bytes end,
+    page_count = case when p_patch ? 'page_count' then (p_patch->>'page_count')::integer else x.page_count end,
+    textless_page_count = case when p_patch ? 'textless_page_count'
+      then (p_patch->>'textless_page_count')::integer else x.textless_page_count end,
+    content_sha256 = case when p_patch ? 'content_sha256' then p_patch->>'content_sha256' else x.content_sha256 end,
+    created_at = case when p_patch ? 'created_at' then (p_patch->>'created_at')::timestamptz else x.created_at end
+  where x.id = p_version and x.document_id = p_document and x.deleted_at is null
+    and (not p_check_expected or (x.storage_path = p_expected_storage_path
+      and x.content_sha256 is not distinct from p_expected_content_sha256))
+  returning x.* into v;
+  if not found then return jsonb_build_object('version', null); end if;
+  return jsonb_build_object('version', jsonb_build_object(
+    'id', v.id, 'version_number', v.version_number, 'source', v.source, 'created_at', v.created_at,
+    'filename', v.filename, 'file_type', v.file_type, 'size_bytes', v.size_bytes,
+    'page_count', v.page_count, 'textless_page_count', v.textless_page_count));
+end $$;
+
+revoke all on function public.intake_lock_document_write(uuid,uuid,boolean) from public, anon, authenticated;
+revoke all on function public.create_intake_upload_version(uuid,uuid,jsonb,boolean) from public, anon, authenticated;
+revoke all on function public.replace_intake_upload_version(uuid,uuid,uuid,jsonb,boolean,text,text) from public, anon, authenticated;
+grant execute on function public.intake_lock_document_write(uuid,uuid,boolean) to service_role;
+grant execute on function public.create_intake_upload_version(uuid,uuid,jsonb,boolean) to service_role;
+grant execute on function public.replace_intake_upload_version(uuid,uuid,uuid,jsonb,boolean,text,text) to service_role;
+
 -- Toast notifications for the member a request is assigned to: a request that
 -- became theirs ("New Intake Request"), or a change someone else made to one
 -- that is ("Intake request update"). The web app collects them while it is
@@ -15277,5 +15454,11 @@ insert into public.schema_migrations (filename) values
   ('20261210_01_api_key_usage_batches.sql'),
   ('20261210_02_rename_workflows_to_skills.sql'),
   ('20261212_01_intake_after_skills_rename.sql'),
-  ('20261216_01_intake_side_effect_guards.sql')
+  ('20261214_04_skill_creator_authorship.sql'),
+  ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
+  ('20261215_02_upload_claim_skips_capped_users.sql'),
+  ('20261215_03_enable_rls_backend_only_tables.sql'),
+  ('20261215_07_stored_credential_last_used.sql'),
+  ('20261216_01_intake_side_effect_guards.sql'),
+  ('20261216_02_intake_upload_version_guard.sql')
 on conflict (filename) do nothing;

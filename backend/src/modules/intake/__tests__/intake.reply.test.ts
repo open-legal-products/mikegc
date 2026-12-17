@@ -167,7 +167,7 @@ function stubSlack(message: Record<string, unknown> | null) {
     "fetch",
     vi.fn(async (url: string | URL, init?: RequestInit) => {
       const target = String(url);
-      if (target.startsWith("https://files.slack.com/")) return new Response(new Uint8Array([37, 80, 68, 70]));
+      if (target.startsWith("https://files.slack.com/")) return new Response(new Uint8Array([37, 80, 68, 70, 45]));
       const method = target.replace("https://slack.com/api/", "");
       const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? "")));
       slackCalls.push({ method, params });
@@ -189,7 +189,8 @@ beforeEach(() => {
   mocks.getEffectiveApiKeys.mockResolvedValue({ claude: "sk-org" });
   mocks.createDocumentVersion.mockImplementation(async (_db, version) => ({ data: { id: version.id }, error: null }));
   mocks.uploadFile.mockResolvedValue(undefined);
-  mocks.downloadFile.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
+  // "%PDF-": a staged attachment is kept only if it is the file its name says.
+  mocks.downloadFile.mockResolvedValue(new Uint8Array([37, 80, 68, 70, 45]).buffer);
   mocks.enqueueDbJob.mockResolvedValue({ id: "job-2", deduped: false });
   modelCalls();
   stubSlack({

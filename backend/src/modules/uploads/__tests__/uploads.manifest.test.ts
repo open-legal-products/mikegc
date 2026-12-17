@@ -25,6 +25,16 @@ function documentRequest(fileCount: number, sizeBytes = 1024) {
   };
 }
 
+function refusal(value: unknown): UploadSessionValidationError {
+  try {
+    parseUploadSessionRequest(value, USER_ID, SESSION_ID);
+  } catch (error) {
+    if (error instanceof UploadSessionValidationError) return error;
+    throw error;
+  }
+  throw new Error("expected the manifest to be refused");
+}
+
 describe("parseUploadSessionRequest", () => {
   it("accepts an intake request destination without folders", () => {
     const destination = {
@@ -204,6 +214,78 @@ describe("parseUploadSessionRequest", () => {
         SESSION_ID,
       ),
     ).toThrow("Unrecognized key");
+  });
+
+  it("refuses an empty file with its own code and a sentence that names it", () => {
+    const refused = refusal({
+      ...documentRequest(1),
+      files: [{ client_id: "blank", filename: "blank.pdf", size_bytes: 0 }],
+    });
+    expect(refused.status).toBe(400);
+    expect(refused.code).toBe("upload_file_empty");
+    expect(refused.detail).toBe("blank.pdf is empty. Choose a file that has content.");
+  });
+
+  it("answers an oversized file with the limit, not the validator's words", () => {
+    const refused = refusal(documentRequest(1, MAX_UPLOAD_SIZE_BYTES + 1));
+    expect(refused.status).toBe(413);
+    expect(refused.code).toBe("upload_file_too_large");
+    expect(refused.detail).toBe("Each uploaded file must be 100 MB or smaller.");
+  });
+
+  // The route sends `detail` to the client, which shows a 4xx detail as
+  // written. Schema and protocol failures are a client bug the user cannot
+  // fix, so they get one fixed sentence, never zod's text.
+  it("never puts validator or protocol text in the detail", () => {
+    const one = documentRequest(1).files[0]!;
+    const malformed: unknown[] = [
+      null,
+      { ...documentRequest(1), purpose: "unknown" },
+      { ...documentRequest(1), destination: { scope: "project", project_id: "x" } },
+      { ...documentRequest(1), files: [] },
+      { ...documentRequest(1), files: [{ ...one, size_bytes: -1 }] },
+      { ...documentRequest(1), files: [{ ...one, size_bytes: 1.5 }] },
+      { ...documentRequest(1), files: [{ ...one, size_bytes: "10" }] },
+      { ...documentRequest(1), files: [{ ...one, relative_path: "x" }] },
+      { ...documentRequest(1), files: [{ ...one, client_id: "" }] },
+      { ...documentRequest(1), files: [one, { ...one, filename: "b.pdf" }] },
+      { ...documentRequest(1), files: [{ ...one, folder_id: USER_ID }], destination: { scope: "standalone" } },
+      { ...documentRequest(MAX_UPLOAD_SESSION_FILES + 1) },
+    ];
+    for (const value of malformed) {
+      const refused = refusal(value);
+      expect(refused.code).toBe("invalid_upload_session");
+      expect(refused.detail).toBe(
+        "This upload could not be started. Refresh the page and try again.",
+      );
+    }
+  });
+
+  it("says what is wrong with a file name the user can rename", () => {
+    const one = documentRequest(1).files[0]!;
+    for (const filename of ["", "a/b.pdf", `${"x".repeat(300)}.pdf`]) {
+      const refused = refusal({ ...documentRequest(1), files: [{ ...one, filename }] });
+      expect(refused.code).toBe("invalid_upload_session");
+      expect(refused.detail).toBe(
+        "A file name can't be used. Rename the file and try again.",
+      );
+    }
+  });
+
+  it("keeps the allowed-type list for an unsupported file type", () => {
+    const refused = refusal({
+      ...documentRequest(1),
+      files: [{ client_id: "t", filename: "notes.txt", size_bytes: 1 }],
+    });
+    expect(refused.code).toBe("invalid_upload_session");
+    expect(refused.detail).toMatch(/^Unsupported file type: txt\. Allowed: /);
+  });
+
+  it("names the batch limit when the batch is too large", () => {
+    const refused = refusal(documentRequest(21, MAX_UPLOAD_SIZE_BYTES));
+    expect(refused.status).toBe(413);
+    expect(refused.code).toBe("upload_batch_too_large");
+    expect(refused.detail).toBe("An upload batch must be 2 GB or smaller.");
   });
 
   it("rejects path separators and control characters in display filenames", () => {

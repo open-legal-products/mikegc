@@ -175,6 +175,8 @@ describe.skipIf(!container)("intake real PostgreSQL transactions", () => {
     sql(migration("20261112_05_intake_thread_claim.sql"));
     sql(migration("20261216_01_intake_side_effect_guards.sql"));
     sql(migration("20261216_01_intake_side_effect_guards.sql"));
+    sql(migration("20261216_02_intake_upload_version_guard.sql"));
+    sql(migration("20261216_02_intake_upload_version_guard.sql"));
   }, 90000);
   afterAll(() => {
     execFileSync("docker", [
@@ -1411,6 +1413,112 @@ describe.skipIf(!container)("intake real PostgreSQL transactions", () => {
     if (reason === "unlinked document") sql(`delete from public.intake_request_documents where document_id=${q(60)}`);
     expect(sql(commitReview())).toBe("");
     expect(sql("select count(*) from public.document_edits")).toBe("0");
+  });
+  // What the upload worker commits once a queued file has been converted:
+  // a further version of an attachment, its first version, or an editor save.
+  const uploadVersion = (version: number, actor = 3, document = 50, requireOpen = true) =>
+    `select public.create_intake_upload_version(${q(actor)},${q(document)},
+      '{"id":"${uid(version)}","storage_path":"staged/${version}.docx","filename":"NDA.docx","source":"user_upload","file_type":"docx"}',${requireOpen});`;
+  const editorSave = (actor = 2, extra = "") =>
+    `select public.replace_intake_upload_version(${q(actor)},${q(50)},${q(1050)},
+      '{"storage_path":"staged/save.docx","content_sha256":"new"}'${extra});`;
+  const versions = (document = 50) =>
+    sql(`select count(*)||':'||coalesce((select current_version_id::text from public.documents where id=${q(document)}),'')
+      from public.document_versions where document_id=${q(document)}`);
+  const savedPath = () => sql(`select storage_path from public.document_versions where id=${q(1050)}`);
+  const attached = () => {
+    sql(submit());
+    upload(50);
+    sql(attach(50));
+  };
+  const close = (to: string) => to === "resolved"
+    ? sql(cmd("resolve", 2, 150, 1, ",'Done'"))
+    : sql(cmd("cancel", 2, 150, 1, ",'Not needed'"));
+  it("adds a queued upload's version to an open request's attachment for any member", () => {
+    attached();
+    expect(json(uploadVersion(70)).version).toMatchObject({ id: uid(70), version_number: 2 });
+    expect(versions()).toBe(`2:${uid(70)}`);
+    expect(json(editorSave()).version).toMatchObject({ id: uid(1050) });
+    expect(savedPath()).toBe("staged/save.docx");
+  });
+  it.each(["resolved", "cancelled"])("refuses a queued upload's version once its request is %s", (state) => {
+    attached();
+    close(state);
+    expect(json(uploadVersion(70))).toEqual({ refused: true });
+    expect(json(editorSave())).toEqual({ refused: true });
+    expect(versions()).toBe(`1:${uid(1050)}`);
+    expect(savedPath()).not.toBe("staged/save.docx");
+    // Reopened, the request takes changes again.
+    sql(cmd("reopen", 2, 151, 2));
+    expect(json(uploadVersion(70)).version.id).toBe(uid(70));
+    expect(versions()).toBe(`2:${uid(70)}`);
+  });
+  it("returns a version an earlier attempt committed even after the request closed", () => {
+    attached();
+    expect(json(uploadVersion(70)).version.id).toBe(uid(70));
+    close("resolved");
+    expect(json(uploadVersion(70)).version).toMatchObject({ id: uid(70), version_number: 2 });
+    expect(versions()).toBe(`2:${uid(70)}`);
+  });
+  it("refuses a queued upload from someone who is no longer a member, or never was", () => {
+    attached();
+    expect(json(uploadVersion(70, 6))).toEqual({ refused: true });
+    sql(`delete from public.org_members where org_id=${q(10)} and user_id=${q(3)}`);
+    expect(json(uploadVersion(70, 3))).toEqual({ refused: true });
+    expect(json(editorSave(3))).toEqual({ refused: true });
+    expect(versions()).toBe(`1:${uid(1050)}`);
+  });
+  it("refuses a version for a document that is not an intake attachment, and names a missing one", () => {
+    attached();
+    upload(52, 2, 10, "file");
+    expect(json(uploadVersion(70, 2, 52))).toEqual({ refused: true });
+    expect(versions(52)).toBe(`1:${uid(1052)}`);
+    expect(() => sql(uploadVersion(70, 2, 59))).toThrow(/P0002/);
+  });
+  it("waits for a closure in flight and then refuses, so the request never gains the version", async () => {
+    attached();
+    const marker = 970000 + process.pid;
+    // The closing command holds the request row, as intake_change_request does.
+    const closing = parallel(`begin; select 1 from public.organizations where id=${q(10)} for update;
+      update public.intake_requests set state='resolved',version=version+1 where id=${q(20)};
+      select pg_advisory_xact_lock(${marker}); select pg_sleep(3); commit;`);
+    await waitUntilLocked(marker);
+    const result = await parallel(uploadVersion(70));
+    expect((await closing).code).toBe(0);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('"refused": true');
+    expect(versions()).toBe(`1:${uid(1050)}`);
+  });
+  it("replaces an editor save only while the version still holds the bytes it was based on", () => {
+    attached();
+    sql(`update public.document_versions set content_sha256='old' where id=${q(1050)}`);
+    const based = (sha: string) => editorSave(2, `,true,'documents/${uid(2)}/${uid(50)}/nda.docx','${sha}'`);
+    expect(json(based("someone-elses"))).toEqual({ version: null });
+    expect(savedPath()).not.toBe("staged/save.docx");
+    expect(json(based("old")).version.id).toBe(uid(1050));
+    expect(sql(`select storage_path||':'||content_sha256||':'||filename from public.document_versions where id=${q(1050)}`))
+      .toBe("staged/save.docx:new:Supplier NDA.docx");
+  });
+  it("adds a new attachment's first version to a closed request, but not for a removed member", () => {
+    attached();
+    close("resolved");
+    // Documents are added with a resolution, so a closed request accepts them.
+    for (const document of [53, 54])
+      sql(`insert into public.documents(id,org_id,user_id,library_kind,status)
+        values(${q(document)},${q(10)},${q(3)},'intake_attachment','processing'); ${attach(document, 3)}`);
+    expect(json(uploadVersion(80, 3, 53, false)).version).toMatchObject({ id: uid(80), document_id: uid(53) });
+    expect(versions(53)).toBe(`1:${uid(80)}`);
+    sql(`delete from public.org_members where org_id=${q(10)} and user_id=${q(3)}`);
+    expect(json(uploadVersion(81, 3, 54, false))).toEqual({ refused: true });
+    expect(versions(54)).toBe("0:");
+  });
+  it("denies browser roles the upload version functions", () => {
+    attached();
+    for (const role of ["anon", "authenticated"]) {
+      expect(() => sql(`set role ${role}; ${uploadVersion(70)}`)).toThrow();
+      expect(() => sql(`set role ${role}; ${editorSave()}`)).toThrow();
+      expect(() => sql(`set role ${role}; select public.intake_lock_document_write(${q(2)},${q(50)},true)`)).toThrow();
+    }
   });
   const ask = (n: number, stage = "rule", request = 21, acknowledge = false) =>
     sql(

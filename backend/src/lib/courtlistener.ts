@@ -316,14 +316,23 @@ function decodeHtmlEntities(value: string): string {
 /**
  * Applies a removal until nothing more is removed. One pass over
  * "<scr<script></script>ipt>" leaves "<script>" behind.
+ *
+ * Each pass reads the whole text, and text nested so that every removal
+ * builds the next match ("<!<!<!------") needs a pass per level: thousands
+ * of passes over a large opinion. A court's markup settles in two, so past
+ * MAX_REMOVAL_PASSES the angle brackets themselves are dropped, which
+ * leaves nothing that could still be a tag or a comment.
  */
+const MAX_REMOVAL_PASSES = 16;
+
 function removeAll(value: string, pattern: RegExp): string {
     let current = value;
-    for (;;) {
+    for (let pass = 0; pass < MAX_REMOVAL_PASSES; pass++) {
         const next = current.replace(pattern, "");
         if (next === current) return current;
         current = next;
     }
+    return current.replace(/[<>]/g, "");
 }
 
 function stripOpinionMarkup(value: string | null): string | null {
@@ -463,7 +472,7 @@ function sanitizeOpinionHtmlAttrs(tagName: string, attrs: string): string {
     return output.length ? ` ${output.join(" ")}` : "";
 }
 
-function sanitizeOpinionHtml(value: string | null): string | null {
+export function sanitizeOpinionHtml(value: string | null): string | null {
     if (!value) return null;
     const withoutActiveContent = [
         // Browsers also end a comment at "--!>" and accept spaces or

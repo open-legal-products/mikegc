@@ -48,10 +48,14 @@ const RESET_ERROR_MESSAGES = authMessages({
 function ResetPasswordContent() {
     const searchParams = useSearchParams();
     const [ready, setReady] = useState(false);
+    // Why the link itself cannot be used (no session, or a spent one). Only
+    // this replaces the form; a rejected password is an `error` shown in it.
+    const [linkError, setLinkError] = useState<string | null>(null);
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
     const [loading, setLoading] = useState(false);
     const [success, setSuccess] = useState(false);
+    const [sessionsRevoked, setSessionsRevoked] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [failure, setFailure] = useState<UserFacingError | null>(null);
     // The password that passed this form's checks and is waiting for the
@@ -67,11 +71,10 @@ function ResetPasswordContent() {
     const isVerifyingPreview = preview === "reset-verifying";
     const isUnavailablePreview = preview === "reset-unavailable";
     const displayedReady = isUnavailablePreview || ready;
-    const displayedError = isUnavailablePreview
+    const displayedLinkError = isUnavailablePreview
         ? "This password-reset link is invalid or has expired."
-        : error;
-    const resetUnavailable =
-        displayedReady && !!displayedError && !password && !confirmPassword;
+        : linkError;
+    const resetUnavailable = displayedReady && !!displayedLinkError;
     const verticallyCentered = !displayedReady || success || resetUnavailable;
 
     useEffect(() => {
@@ -82,7 +85,7 @@ function ResetPasswordContent() {
             .then((session) => {
                 if (cancelled) return;
                 if (!session) {
-                    setError(
+                    setLinkError(
                         "This password-reset link is invalid or has expired.",
                     );
                 }
@@ -98,7 +101,7 @@ function ResetPasswordContent() {
                     fallback:
                         "This password-reset link is invalid or has expired.",
                 });
-                setError(
+                setLinkError(
                     described.kind === "unauthenticated" ||
                         described.kind === "not_found" ||
                         described.kind === "validation"
@@ -135,7 +138,8 @@ function ResetPasswordContent() {
     async function savePassword(validated: string) {
         setLoading(true);
         try {
-            await updateAuthPassword(validated, true);
+            const result = await updateAuthPassword(validated, true);
+            setSessionsRevoked(result?.sessionsRevoked !== false);
             setSuccess(true);
         } catch (caught) {
             // An account with an authenticator proves it before its password
@@ -189,6 +193,17 @@ function ResetPasswordContent() {
                                 Your password has been changed. Log in again
                                 with your new password.
                             </p>
+                            {!sessionsRevoked && (
+                                <p
+                                    role="status"
+                                    className="mt-3 text-sm leading-relaxed text-gray-600"
+                                >
+                                    We could not sign out your other devices,
+                                    so they may still be signed in. If someone
+                                    else may have access to your account, reset
+                                    your password again in a few minutes.
+                                </p>
+                            )}
                             <Link
                                 href="/login"
                                 className={pillButtonUIClassName({
@@ -206,7 +221,7 @@ function ResetPasswordContent() {
                                 Reset link unavailable
                             </h1>
                             <p className="mt-3 text-sm leading-relaxed text-gray-600">
-                                {displayedError}
+                                {displayedLinkError}
                             </p>
                             <Link
                                 href="/forgot-password"

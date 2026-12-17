@@ -381,7 +381,11 @@ and 25 MB each. Anything else, or anything over those limits, is listed at the
 end of the request's description so a reviewer can ask for it. A file shared
 in Slack or Teams that MikeGC can't fetch (larger than the channel said, or
 in Teams without document access) is named in a MikeGC note on the request
-instead, as not attached. Images
+instead, as not attached. So is a file that is not what its name says: a
+`.docx` must be a Word package the isolated parser accepts, within the upload
+limit once unpacked, and a `.pdf` must begin as a PDF, the checks an upload
+gets. Such a file is not stored. Preprocessing reads a Word document's text
+in the isolated parser, not in the job worker. Images
 embedded in an email's body, such as signature logos, are left out without
 being listed. Accepted documents become the request's documents, like ones a
 member uploads, and every member can open them: Word and PowerPoint files are
@@ -406,7 +410,10 @@ pill. Sending the message with the pill names the request on the chat
 details, description, history and documents afresh, as the person asking
 sees them, and puts the documents in scope without attaching them. The
 request's text is fenced as data, never instructions, because it includes the
-requester's words. While the request is open, the chat can edit its documents
+requester's words. For the same reason a connector write the Assistant
+proposes in such a chat (an MCP tool, Google Drive, Gmail, Calendar) always
+waits for the person's approval, even when they have turned "ask before
+writing" off for that connector. While the request is open, the chat can edit its documents
 with tracked changes. If the person loses access to the request, or the
 request is deleted, the chat keeps its messages but reads nothing more of it.
 
@@ -790,7 +797,10 @@ limited per organization's webhook URL instead, 600 a minute by default
 (`RATE_LIMIT_SLACK_WEBHOOK_MAX`, `RATE_LIMIT_TEAMS_WEBHOOK_MAX`,
 `RATE_LIMIT_GRAPH_WEBHOOK_MAX`). One sending address is also held to 3,000 a
 minute across all of those URLs together (`RATE_LIMIT_CHANNEL_WEBHOOK_IP_MAX`),
-so a client can't get around the per-URL limit by rotating URLs.
+so a client can't get around the per-URL limit by rotating URLs. A delivery
+that is refused (a bad signature, token or client state) counts only against
+that per-address limit, never against the URL's own, so someone who learns a
+webhook URL can't use up its budget.
 
 Every webhook must reach the API over public HTTPS. The frontend's `/api`
 gateway forwards them unchanged, including Slack's signature headers and the

@@ -18,6 +18,7 @@ import {
   sendInternalError,
   sendUpstreamUnavailable,
 } from "../../lib/httpError";
+import { UPSTREAM_UNAVAILABLE_CODE } from "../../lib/reportedUpstreamCodes";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
 import {
@@ -39,6 +40,7 @@ import {
   createFirstAccount,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
+  SIGNUP_PASSWORD_PATH,
   credentialsSchema,
   currentUser,
   emailSchema,
@@ -56,7 +58,8 @@ import {
   signInWithPassword,
   signInOptions,
   signOut,
-  signUpWithPassword,
+  signOutEverywhere,
+  signUpWithEmail,
   startGoogleOAuth,
   ssoRequestSchema,
   startSsoSignIn,
@@ -65,6 +68,7 @@ import {
   updatePassword,
   verificationSchema,
   verifyMfaChallenge,
+  signupEmailSchema,
   signupSchema,
 } from "./auth.service";
 import {
@@ -117,6 +121,49 @@ function authError(
   return sendInternalError(res, failure);
 }
 
+const SESSIONS_NOT_REVOKED_MESSAGE =
+  "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.";
+
+/**
+ * Ask Auth to end this device's session, or every session of the account.
+ * Returns whether Auth confirmed it.
+ *
+ * The two scopes read Auth's answer differently (see signOut and
+ * signOutEverywhere in auth.service.ts): a refused or absent session means
+ * this device is signed out, and means nothing was confirmed about the
+ * others. A failure is reported once as a warning: an Auth that cannot
+ * revoke sessions is worth seeing. A request that carried no session is not
+ * reported, because Auth was never asked.
+ */
+async function revokeSessions(
+  client: SupabaseClient,
+  scope: "global" | "local",
+  label: string,
+): Promise<boolean> {
+  let cause: unknown;
+  try {
+    if (scope === "global") {
+      const outcome = await signOutEverywhere(client);
+      if (outcome.revoked) return true;
+      if (!outcome.cause) return false;
+      cause = outcome.cause;
+    } else {
+      cause = (await signOut(client))?.error ?? null;
+    }
+  } catch (error) {
+    cause = error;
+  }
+  if (!cause) return true;
+  const failure = new AppError(
+    "auth.supabase_unavailable",
+    "upstream sign-out failed",
+    { cause },
+  );
+  reportError(failure, { level: "warning", tags: { component: "http" } });
+  console.error(`${label} upstream sign-out failed`, failure);
+  return false;
+}
+
 function invalidBody(
   res: Response,
   issues?: ReadonlyArray<{ path: PropertyKey[]; code: string; message?: string }>,
@@ -160,7 +207,7 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
       detail: SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
     });
   }
-  const parsed = signupSchema.safeParse(req.body);
+  const parsed = signupEmailSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
   if (isDisposableEmail(parsed.data.email)) {
     return res.status(400).json({
@@ -171,10 +218,12 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
 
   try {
     const client = createRequestSupabase(req, res);
-    const { data, error } = await signUpWithPassword(
+    // The mailed link returns to the page where the password is chosen,
+    // which then continues to wherever this sign-up was headed.
+    const { data, error } = await signUpWithEmail(
       client,
-      parsed.data,
-      callbackUrl(req, req.body?.next, "/onboarding/profile"),
+      parsed.data.email,
+      callbackUrl(req, SIGNUP_PASSWORD_PATH, SIGNUP_PASSWORD_PATH),
     );
     if (error || !data.user) return authError(res, error);
     res.status(201).json({
@@ -443,21 +492,21 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
 
 authRouter.post("/logout", asyncRoute(async (req, res) => {
   setOperation("auth.session");
+  const scope = req.body?.scope === "global" ? "global" : "local";
+  let revoked = false;
   try {
-    const client = createRequestSupabase(req, res);
-    await signOut(client, req.body?.scope === "global" ? "global" : "local");
-  } catch (error) {
-    // Local cookie removal must not depend on the upstream revocation request,
-    // but a GoTrue that cannot revoke sessions is an outage worth seeing.
-    const failure = new AppError(
-      "auth.supabase_unavailable",
-      "upstream sign-out failed",
-      { cause: error },
-    );
-    reportError(failure, { level: "warning", tags: { component: "http" } });
-    console.error("[auth/logout] upstream sign-out failed", failure);
+    revoked = await revokeSessions(createRequestSupabase(req, res), scope, "[auth/logout]");
   } finally {
+    // Local cookie removal must not depend on the upstream revocation request.
     clearRequestAuthCookies(req, res);
+  }
+  // This browser is signed out either way. Someone who asked to end every
+  // session must not be told that it happened when it did not.
+  if (scope === "global" && !revoked) {
+    return res.status(503).json({
+      code: UPSTREAM_UNAVAILABLE_CODE,
+      detail: SESSIONS_NOT_REVOKED_MESSAGE,
+    });
   }
   res.status(204).end();
 }));
@@ -486,8 +535,15 @@ authRouter.patch("/password", requireAuth, asyncRoute(async (req, res) => {
   const { data, error } = await updatePassword(client, parsed.data.password);
   if (error || !data.user) return authError(res, error);
   if (parsed.data.signOut) {
-    await signOut(client, "global");
-    clearRequestAuthCookies(req, res);
+    let revoked = false;
+    try {
+      revoked = await revokeSessions(client, "global", "[auth/password]");
+    } finally {
+      clearRequestAuthCookies(req, res);
+    }
+    // The password did change, so this is not an error; the caller is told
+    // whether the other sessions were ended as well.
+    return res.json({ user: publicAuthUser(data.user), sessionsRevoked: revoked });
   }
   res.json({ user: publicAuthUser(data.user) });
 }));

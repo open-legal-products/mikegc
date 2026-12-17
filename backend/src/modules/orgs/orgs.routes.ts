@@ -479,8 +479,8 @@ orgsRouter.post(
 // Provider keys
 // ---------------------------------------------------------------------------
 //
-// Writes carry requireMfaIfEnrolled, as the personal key routes do: saving a
-// key decides where the organization's work is sent.
+// Writes carry requireMfaIfEnrolled, which the personal key routes do not:
+// saving a key here decides where the whole organization's work is sent.
 
 // GET /orgs/:orgId/api-keys — which providers are set up (any member).
 // Reports configuration only; a saved key is never sent back.

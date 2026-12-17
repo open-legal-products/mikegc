@@ -551,6 +551,9 @@ export function teamsMessageText(
 function folderName(subject: string): string {
   return (
     subject
+      // A subject is 200 characters at most; the cut keeps the trim below,
+      // which rescans a long inner run of dots, to a short string.
+      .slice(0, 400)
       .replace(/["*:<>?/\\|#%~&{}]/g, " ")
       .replace(/\s+/g, " ")
       .replace(/^[.\s]+|[.\s]+$/g, "")

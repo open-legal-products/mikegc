@@ -112,7 +112,10 @@ export async function deleteUserAccount(
         // denies this account using its durable deletion flag.
         if (token) {
             try {
-                await db.auth.admin.signOut(token, "global");
+                // auth-js returns a refused revoke as `{ error }` and throws
+                // only what it does not recognise, so both are read.
+                const { error } = await db.auth.admin.signOut(token, "global");
+                if (error) throw error;
             } catch (signOutErr) {
                 // The request succeeded; the revoke that did not is a
                 // warning with its own kind, logged once it is reported.

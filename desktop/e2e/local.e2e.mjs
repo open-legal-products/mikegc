@@ -380,9 +380,10 @@ try {
   console.log(`✓ background extraction produced text in the parser child (document ${extracted.document_id}, ${extracted.page_count} page[s], 0 textless)`);
 
   // 6. Guest mode: from a signed-out /login, "Continue as guest" must land
-  //    in the product with zero typing. Run it twice — the first click hits
-  //    the signUp fallback (the guest account doesn't exist yet), the second
-  //    proves signInWithPassword against the account the first one created.
+  //    in the product with zero typing. Run it twice — on the first click
+  //    the guest account doesn't exist yet, so the shell creates it
+  //    (local/guest.js) and the page signs in; the second proves
+  //    signInWithPassword against the account the first one created.
   //
   //    Both clicks push to /onboarding/profile (the guest handler in
   //    frontend/src/app/login/page.tsx sends every guest to the same place a
