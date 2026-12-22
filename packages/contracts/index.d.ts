@@ -1384,3 +1384,110 @@ export type UserExportStatus =
   | { status: "pending" }
   | { status: "failed"; reason?: "size_limit" }
   | { status: "done"; filename: string | null };
+
+// Horizon scanning: saved scans and the developments they find.
+
+export type HorizonFrequency = "hourly" | "daily" | "weekly";
+export type HorizonRelevance = "high" | "medium" | "low";
+export type HorizonKind =
+  | "legislation"
+  | "regulation"
+  | "guidance"
+  | "consultation"
+  | "enforcement"
+  | "case"
+  | "other";
+export type HorizonView = "inbox" | "saved" | "dismissed";
+export type HorizonSort = "relevance" | "newest";
+export type HorizonSource = { name: string; url: string };
+
+/** Why a scan's last run found less than it should have; null when it went well. */
+export type HorizonRunError =
+  /** No usable model or API key for the person the scan runs as. */
+  | "no_model"
+  /** The AI provider refused the request (key, credit or plan). */
+  | "model_refused"
+  /** The person it ran as left the organization; the scan is paused. */
+  | "owner_left"
+  /** No source could be read and no web search completed. */
+  | "nothing_readable"
+  /** It ran out of time; the next run carries on. */
+  | "timed_out"
+  | "failed";
+
+export interface HorizonLastRun {
+  /** Pages considered that the scan had not seen before. */
+  checked: number;
+  added: number;
+  /** Names of the listed sources that could not be read. */
+  failed_sources: string[];
+  /** "off" when the scan or the person's settings do not search the web. */
+  web_search: "completed" | "failed" | "off";
+}
+
+/** What a person fills in, by hand or from a proposal. */
+export interface HorizonScanInput {
+  name: string;
+  /** What to watch for, in plain language. Relevance is judged against it. */
+  intent: string;
+  jurisdictions: string[];
+  topics: string[];
+  industries: string[];
+  sources: HorizonSource[];
+  search_web: boolean;
+  frequency: HorizonFrequency;
+}
+
+export interface HorizonScan extends HorizonScanInput {
+  id: string;
+  org_id: string | null;
+  visibility: "private" | "organization";
+  status: "active" | "paused";
+  run_state: "idle" | "queued" | "running";
+  next_run_at: string;
+  last_run_at: string | null;
+  last_error: HorizonRunError | null;
+  last_run: HorizonLastRun | null;
+  created_at: string;
+  updated_at: string;
+  is_creator: boolean;
+  /** Whether the caller may edit, run, pause and delete it. */
+  can_manage: boolean;
+}
+
+export interface HorizonUpdate {
+  id: string;
+  scan_id: string;
+  url: string;
+  source_name: string;
+  title: string;
+  summary: string;
+  kind: HorizonKind;
+  jurisdiction: string | null;
+  topic: string | null;
+  relevance: HorizonRelevance;
+  relevance_reason: string;
+  /** Who is affected and what they may need to do. */
+  impact: string;
+  /** Words found on the page itself, or null. */
+  quote: string | null;
+  /** YYYY-MM-DD, or null when the page gives no date. */
+  published_on: string | null;
+  key_date: string | null;
+  key_date_label: string | null;
+  /** "excerpt" when the page itself could not be read, only its headline or listing. */
+  basis: "page" | "excerpt";
+  created_at: string;
+  read_at: string | null;
+  saved_at: string | null;
+  dismissed_at: string | null;
+}
+
+export interface HorizonFeedPage {
+  updates: HorizonUpdate[];
+  /** The offset of the next page, or null at the end. */
+  next_offset: number | null;
+}
+
+/** An official source offered when setting up a scan. */
+export type HorizonCatalogueSource = HorizonSource & { jurisdiction: string };

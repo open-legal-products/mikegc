@@ -9,6 +9,14 @@ import type {
     OrgMemberHandover,
     OrgDepartureList,
     OrgDepartureResolution,
+    HorizonCatalogueSource,
+    HorizonFeedPage,
+    HorizonRelevance,
+    HorizonScan,
+    HorizonScanInput,
+    HorizonSort,
+    HorizonUpdate,
+    HorizonView,
     IntakeAction,
     IntakeAutomationSettings,
     IntakeAutomationUpdate,
@@ -5084,4 +5092,65 @@ export function markIntakeReplySeen(orgId: string, id: string, seenAt: string | 
 export function getIntakeDeliveryStatus(orgId: string, id: string, ids: string[], signal?: AbortSignal) {
     return apiRequest<IntakeDelivery[]>("intake.manage", intakeRequestPath(orgId, id, "/deliveries/status"),
         { ...jsonBody("POST", { ids }), signal });
+}
+
+export type HorizonFeedQuery = {
+    view: HorizonView;
+    sort: HorizonSort;
+    scan?: string;
+    relevance?: HorizonRelevance;
+    jurisdiction?: string;
+    topic?: string;
+    offset?: number;
+};
+const horizonScanPath = (id: string) => `/horizon/scans/${encodeURIComponent(id)}`;
+const horizonUpdatePath = (id: string) => `/horizon/updates/${encodeURIComponent(id)}`;
+
+/** Official sources offered when setting up a scan. */
+export function listHorizonSources() {
+    return apiRequest<HorizonCatalogueSource[]>("horizon.scans", "/horizon/sources");
+}
+/** The scans the person can see in one workspace. */
+export function listHorizonScans(workspace: string, signal?: AbortSignal) {
+    return apiRequest<HorizonScan[]>("horizon.scans",
+        `/horizon/scans?${new URLSearchParams({ workspace })}`, { signal });
+}
+/** Settings drafted from a description, for the person to adjust; saves nothing. */
+export function proposeHorizonScan(description: string, orgId: string | null) {
+    return apiRequest<HorizonScanInput>("horizon.propose", "/horizon/scans/propose",
+        jsonBody("POST", { description, org_id: orgId }));
+}
+export function createHorizonScan(
+    scan: HorizonScanInput & Pick<HorizonScan, "org_id" | "visibility">,
+) {
+    return apiRequest<HorizonScan>("horizon.scans", "/horizon/scans", jsonBody("POST", scan));
+}
+export function updateHorizonScan(
+    id: string,
+    patch: Partial<HorizonScanInput & Pick<HorizonScan, "visibility" | "status">>,
+) {
+    return apiRequest<HorizonScan>("horizon.scans", horizonScanPath(id), jsonBody("PATCH", patch));
+}
+export function deleteHorizonScan(id: string) {
+    return apiRequest<void>("horizon.scans", horizonScanPath(id), { method: "DELETE" });
+}
+/** Start a run now, ahead of the scan's schedule. */
+export function runHorizonScan(id: string) {
+    return apiRequest<HorizonScan>("horizon.scans", `${horizonScanPath(id)}/run`, { method: "POST" });
+}
+export function listHorizonUpdates(workspace: string, query: HorizonFeedQuery, signal?: AbortSignal) {
+    const params = new URLSearchParams({ workspace });
+    for (const [name, value] of Object.entries(query))
+        if (value !== undefined) params.set(name, String(value));
+    return apiRequest<HorizonFeedPage>("horizon.feed", `/horizon/updates?${params}`, { signal });
+}
+export function getHorizonUpdate(id: string) {
+    return apiRequest<HorizonUpdate>("horizon.feed", horizonUpdatePath(id));
+}
+/** Mark an update read, saved or dismissed, for this person alone. */
+export function markHorizonUpdate(
+    id: string,
+    state: { read?: boolean; saved?: boolean; dismissed?: boolean },
+) {
+    return apiRequest<HorizonUpdate>("horizon.feed", horizonUpdatePath(id), jsonBody("PATCH", state));
 }

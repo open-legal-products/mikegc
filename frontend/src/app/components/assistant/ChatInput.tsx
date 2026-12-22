@@ -105,6 +105,8 @@ export interface ChatInputHandle {
      * prompt when the draft is empty; nothing is sent until the user sends it.
      */
     startIntake: (intake: { id: string; title: string }, prompt?: string) => void;
+    /** Suggests a message when the draft is empty; the user sends it. */
+    suggest: (prompt: string) => void;
 }
 
 interface Props {
@@ -523,7 +525,26 @@ function ChatInputForChatImpl(
         ],
     );
 
+    /** A draft already typed stays; the suggestion fills an empty one. */
+    function suggest(prompt: string | undefined) {
+        if (prompt !== undefined)
+            setValue((current) => (current.trim() ? current : prompt));
+        requestAnimationFrame(() => {
+            const textarea = textareaRef.current;
+            if (!textarea) return;
+            textarea.style.height = "auto";
+            textarea.style.height = `${textarea.scrollHeight}px`;
+            textarea.focus();
+            // The cursor ends the suggestion, ready to send or extend.
+            textarea.setSelectionRange(
+                textarea.value.length,
+                textarea.value.length,
+            );
+        });
+    }
+
     useImperativeHandle(ref, () => ({
+        suggest,
         addDoc: (doc: Document) => {
             setAttachedDocs((prev) => {
                 if (prev.some((d) => d.id === doc.id)) return prev;
@@ -550,21 +571,7 @@ function ChatInputForChatImpl(
         },
         startIntake: (intake, prompt) => {
             setSelectedIntake(intake);
-            // A draft already typed stays; the suggestion fills an empty one.
-            if (prompt !== undefined)
-                setValue((current) => (current.trim() ? current : prompt));
-            requestAnimationFrame(() => {
-                const textarea = textareaRef.current;
-                if (!textarea) return;
-                textarea.style.height = "auto";
-                textarea.style.height = `${textarea.scrollHeight}px`;
-                textarea.focus();
-                // The cursor ends the suggestion, ready to send or extend.
-                textarea.setSelectionRange(
-                    textarea.value.length,
-                    textarea.value.length,
-                );
-            });
+            suggest(prompt);
         },
         startSkill: (skill, prompt) => {
             setSelectedSkill(skill);

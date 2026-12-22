@@ -8,6 +8,7 @@ import { handleExtractionExtract, markExtractionJobFailed } from "../modules/tab
 import { handleMemoryConsolidation, markMemoryConsolidationFailed } from "../modules/memory/memory.service";
 import { handlePlaybookImport, handlePlaybookReview, markPlaybookImportJobFailed, markPlaybookReviewJobFailed } from "../modules/playbooks/playbooks.service";
 import { handleIntakeAgent, handleIntakeDeliver, handleIntakeMailboxPoll, handleIntakePreprocess, markIntakeAgentFailed, markIntakeDeliverFailed, markIntakePreprocessFailed } from "../modules/intake/intake.service";
+import { handleHorizonScan, markHorizonScanFailed } from "../modules/horizon/horizon.service";
 import { handleStorageCleanup } from "../lib/dbq/storageCleanup";
 import { type DbJobHandlers } from "../lib/dbq/types";
 import { type DbJobFailureHook } from "../lib/dbq/runner";
@@ -30,6 +31,7 @@ export const DB_JOB_HANDLERS: DbJobHandlers = {
   "intake.preprocess": handleIntakePreprocess,
   "intake.deliver": handleIntakeDeliver,
   "intake.mailbox.poll": handleIntakeMailboxPoll,
+  "horizon.scan": handleHorizonScan,
 };
 export const DB_JOB_FAILURE_HOOKS: Record<string, DbJobFailureHook> = {
   "conversion.convert": markConversionFailed,
@@ -41,6 +43,7 @@ export const DB_JOB_FAILURE_HOOKS: Record<string, DbJobFailureHook> = {
   "intake.agent": markIntakeAgentFailed,
   "intake.preprocess": markIntakePreprocessFailed,
   "intake.deliver": markIntakeDeliverFailed,
+  "horizon.scan": markHorizonScanFailed,
 };
 export {
   handleChatTurnAudit,

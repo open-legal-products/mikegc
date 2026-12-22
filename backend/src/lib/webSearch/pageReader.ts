@@ -79,14 +79,14 @@ async function htmlToMarkdown(
 
 // Many HTML pages declare their encoding only in a <meta> tag. Browsers look
 // for it in the first 1024 bytes, which are ASCII whatever the encoding.
-function metaCharset(body: ArrayBuffer): string | null {
+export function metaCharset(body: ArrayBuffer): string | null {
     const head = new TextDecoder("latin1").decode(body.slice(0, 1024));
     return /<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(head)?.[1] ?? null;
 }
 
 // Older court and legislation sites still serve windows-1252 or ISO-8859-1,
 // where decoding as UTF-8 would corrupt characters such as "§".
-function decodeText(body: ArrayBuffer, charset: string | null): string {
+export function decodeText(body: ArrayBuffer, charset: string | null): string {
     try {
         return new TextDecoder(charset ?? "utf-8").decode(body);
     } catch {
@@ -94,7 +94,7 @@ function decodeText(body: ArrayBuffer, charset: string | null): string {
     }
 }
 
-async function fetchPage(url: string, signal: AbortSignal | undefined) {
+export async function fetchPage(url: string, signal: AbortSignal | undefined) {
     try {
         const response = await guardedFetch(
             url,

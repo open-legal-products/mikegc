@@ -225,6 +225,37 @@ async function loadUserTabularChats(
 }
 
 /**
+ * The horizon scans this user created, what they found, and the user's own
+ * marks on it. An organization's scan needs current membership, even
+ * for its creator.
+ */
+async function loadUserHorizonScans(
+    db: Db,
+    userId: string,
+    orgMemberships: Row[],
+    orgId: ExportWorkspace,
+) {
+    const memberOf = new Set(idsFrom(orgMemberships, "org_id"));
+    const created = await selectAll(db, "horizon_scans", {
+        filter: (query) => inWorkspace(query.eq("user_id", userId), orgId),
+        order: ["created_at"],
+    });
+    const scans = created.filter(
+        (scan) => typeof scan.org_id !== "string" || memberOf.has(scan.org_id),
+    );
+    const updates = await selectByIds(db, "horizon_updates", "scan_id", idsFrom(scans));
+    // Keyed by update and user, so with one user each update has one row.
+    const states = await selectInBatches<Row>("export horizon_update_states", idsFrom(updates), (batch) =>
+        db.from("horizon_update_states").select("*").eq("user_id", userId).in("update_id", batch),
+    );
+    return {
+        horizon_scans: scans,
+        horizon_updates: updates,
+        horizon_update_states: states,
+    };
+}
+
+/**
  * The playbooks this user created, the reviews they ran, and their imports.
  *
  * Playbook access is decided by resolvePlaybookRoles, the same rule the
@@ -595,6 +626,7 @@ export async function buildUserAccountExport(
         orgMemberships,
         orgId,
     );
+    const horizon = await loadUserHorizonScans(db, userId, orgMemberships, orgId);
     const exportedSkillIds = new Set(idsFrom(skills));
 
     const projectIds = idsFrom(projects);
@@ -654,6 +686,7 @@ export async function buildUserAccountExport(
         tabular_cells: tabularCells,
         tabular_review_chats: tabularChats,
         ...playbooks,
+        ...horizon,
         shared_access: {
             projects: sharedProjects,
             tabular_reviews: sharedTabularReviews,

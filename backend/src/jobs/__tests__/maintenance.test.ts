@@ -9,6 +9,7 @@ const sweeps = vi.hoisted(() => ({
     text: vi.fn(), documents: vi.fn(), cells: vi.fn(), organizations: vi.fn(), subagents: vi.fn(),
     captureCleanup: vi.fn(), completeCleanup: vi.fn(),
     intakeMailbox: vi.fn(), intakeDeliveries: vi.fn(), intakeNotifications: vi.fn(),
+    horizonScans: vi.fn(),
 }));
 vi.mock("../../modules/documents/documents.service", () => ({
     backfillDocumentText: sweeps.text,
@@ -23,12 +24,13 @@ vi.mock("../../modules/orgs/orgs.service", async () => ({
     expireDepartureArchives: (await vi.importActual<typeof import("../../modules/orgs/orgs.retention")>("../../modules/orgs/orgs.retention")).expireDepartureArchives,
     purgeExpiredOrganizations: sweeps.organizations,
 }));
-// The intake sweeps run after the ones under test and succeed.
+// The intake and horizon sweeps run after the ones under test and succeed.
 vi.mock("../../modules/intake/intake.service", () => ({
     ensureIntakeMailboxPolls: sweeps.intakeMailbox,
     requeueStalledIntakeDeliveries: sweeps.intakeDeliveries,
     expireIntakeNotifications: sweeps.intakeNotifications,
 }));
+vi.mock("../../modules/horizon/horizon.service", () => ({ queueDueHorizonScans: sweeps.horizonScans }));
 import { runStaleWorkSweep } from "../maintenance";
 
 const PRIVATE = "SYNTHETIC_CLIENT_Jane_Doe_NDA.pdf jane@example.test";

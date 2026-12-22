@@ -26,9 +26,9 @@ Included now:
   from the business, with assignment, notes, target dates and recorded
   resolutions. See [Intake](docs/intake.md).
 
-Planned, starting with:
-
-- **Horizon scanning**: track regulatory updates relevant to the business.
+- **Horizon scanning**: scans that watch official sources and the web for legal
+  and regulatory change, and report what matters to the business, with
+  citations. See [Horizon scanning](docs/horizon-scanning.md).
 
 ## Built on Mike
 

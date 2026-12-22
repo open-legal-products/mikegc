@@ -96,7 +96,12 @@ import { can, roleFrom } from "@/app/lib/permissions";
 import { AssistantChatHistoryMenu } from "./AssistantChatHistoryMenu";
 import { cn } from "@/app/lib/utils";
 import { notifyError, userFacingApiError } from "@/app/lib/userFacingError";
-import { getIntakeRequest, getPlaybook } from "@/app/lib/mikeApi";
+import { getHorizonUpdate, getIntakeRequest, getPlaybook } from "@/app/lib/mikeApi";
+import {
+    LINKED_HORIZON_DRAFT_PARAM,
+    LINKED_HORIZON_PARAM,
+    horizonDraftPrompt,
+} from "@/app/lib/assistantHorizonLink";
 import { LINKED_PLAYBOOK_PARAM } from "@/app/lib/assistantPlaybookLink";
 import {
     INTAKE_PROCESS_PROMPT,
@@ -1023,6 +1028,33 @@ export function AssistantChatColumn({
                     title: playbook.name || "Untitled playbook",
                 }),
             (error) => notifyError(error, { action: "attach the playbook" }),
+        );
+    }, [paneId, canWrite, chatLoading]);
+
+    // Drafting from a horizon update opens a new chat with `?horizon=`: a
+    // suggested prompt about it waits in the composer, unsent. Then drop it
+    // from the URL.
+    const linkedHorizonHandled = useRef(false);
+    useEffect(() => {
+        const input = chatInputRef.current;
+        if (paneId !== "primary" || linkedHorizonHandled.current) return;
+        if (!input || !canWrite) return;
+        const params = new URLSearchParams(window.location.search);
+        const updateId = params.get(LINKED_HORIZON_PARAM);
+        if (!updateId) return;
+        linkedHorizonHandled.current = true;
+        const draft = params.get(LINKED_HORIZON_DRAFT_PARAM);
+        params.delete(LINKED_HORIZON_PARAM);
+        params.delete(LINKED_HORIZON_DRAFT_PARAM);
+        const search = params.toString();
+        window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
+        );
+        getHorizonUpdate(updateId).then(
+            (update) => input.suggest(horizonDraftPrompt(update, draft)),
+            (error) => notifyError(error, { action: "open the update" }),
         );
     }, [paneId, canWrite, chatLoading]);
 

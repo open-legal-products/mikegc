@@ -867,6 +867,38 @@ async function handOverOrgPlaybooks(db: Db, userId: string) {
 }
 
 /**
+ * An organization keeps the horizon scans its members shared, as it keeps
+ * their playbooks: each moves to the successor, who it then runs as. Private
+ * and Personal scans go with the account.
+ */
+async function handOverOrgHorizonScans(db: Db, userId: string) {
+    const rows = await selectEveryRow<{ org_id?: string | null }>(
+        "Failed to load organization horizon scans",
+        () =>
+            db
+                .from("horizon_scans")
+                .select("id, org_id")
+                .eq("user_id", userId)
+                .eq("visibility", "organization"),
+    );
+    for (const orgId of uniqueIds(rows.map((row) => row.org_id ?? null))) {
+        const successor = await db.rpc("org_default_departure_successor", {
+            p_org_id: orgId,
+            p_departing: [userId],
+        });
+        await throwIfError(successor.error, "Failed to find a horizon scan successor");
+        if (typeof successor.data !== "string" || !successor.data) continue;
+        const { error } = await db
+            .from("horizon_scans")
+            .update({ user_id: successor.data })
+            .eq("user_id", userId)
+            .eq("org_id", orgId)
+            .eq("visibility", "organization");
+        await throwIfError(error, "Failed to hand over organization horizon scans");
+    }
+}
+
+/**
  * Delete the playbooks this user created (after handOverOrgPlaybooks kept the
  * organization's), the reviews and imports they ran on anyone's playbook, and
  * the shares addressed to their email. The parent delete cascades runs,
@@ -998,6 +1030,7 @@ export async function deleteUserAccountData(
     // deletions no longer match the rows we are keeping.
     await detachOrgProjectContent(db, userId, orgProjectIds);
     await handOverOrgPlaybooks(db, userId);
+    await handOverOrgHorizonScans(db, userId);
 
     await deleteByIds(db, "documents", documentIds);
 
@@ -1030,6 +1063,8 @@ export async function deleteUserAccountData(
         db.from("audit_events").delete().eq("user_id", userId).is("org_id", null),
         db.from("audit_events").update({ user_id: null, user_email: null }).eq("user_id", userId).not("org_id", "is", null),
         db.from("quick_actions").delete().eq("user_id", userId),
+        db.from("horizon_scans").delete().eq("user_id", userId),
+        db.from("horizon_update_states").delete().eq("user_id", userId),
         db
             .from("default_skill_installations")
             .delete()
