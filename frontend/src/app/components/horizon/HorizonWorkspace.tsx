@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { HorizonScan, HorizonView } from "@mike/contracts";
+import { useSearchParams } from "next/navigation";
+import type { HorizonScan, HorizonUpdate, HorizonView } from "@mike/contracts";
 import { PillButtonUI } from "@mike/ui";
 import { HorizonSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { PageHeader } from "@/app/components/shared/PageHeader";
+import { SelectionActionsMenu } from "@/app/components/shared/SelectionActionsMenu";
 import { TableEmptyState } from "@/app/components/shared/TablePrimitive";
 import { TableToolbar } from "@/app/components/shared/TableToolbar";
 import { EmptyState } from "@/app/components/ui/empty-state";
@@ -12,24 +14,39 @@ import {
   PERSONAL_WORKSPACE,
   useWorkspace,
 } from "@/app/contexts/WorkspaceContext";
+import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
+import { useQueryParamTab } from "@/app/hooks/useQueryParamTab";
 import { listHorizonScans } from "@/app/lib/mikeApi";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import { HorizonFeed } from "./HorizonFeed";
+import { ScanMenuItems, UpdateMenuItems } from "./HorizonMenuItems";
 import { HorizonScanModal } from "./HorizonScanModal";
 import { HorizonScans } from "./HorizonScans";
-import { isRunning } from "./horizonLabels";
+import { HorizonShareModal } from "./HorizonShareModal";
+import { RUNNING_POLL_MS, isRunning, scanMatches, type UpdateMark } from "./horizonLabels";
+import { rememberInAddress } from "./horizonRoutes";
+import { useHorizonFeed } from "./useHorizonFeed";
+import { useHorizonFilters } from "./useHorizonFilters";
+import { useHorizonScanActions } from "./useHorizonScanActions";
+import { useRowSelection } from "./useRowSelection";
 
-type Tab = HorizonView | "scans";
+type Tab = "updates" | "saved" | "dismissed" | "scans";
 const TABS: { id: Tab; label: string }[] = [
-  { id: "inbox", label: "Updates" },
+  { id: "updates", label: "Updates" },
   { id: "saved", label: "Saved" },
   { id: "dismissed", label: "Dismissed" },
   { id: "scans", label: "Scans" },
 ];
-/** How often a scan that is running is looked at again. */
-const RUNNING_POLL_MS = 10_000;
+const TAB_IDS = TABS.map(({ id }) => id);
+const VIEWS: Record<Exclude<Tab, "scans">, HorizonView> = {
+  updates: "inbox",
+  saved: "saved",
+  dismissed: "dismissed",
+};
 
-/** Horizon for the signed-in account and its active workspace. */
+const SEARCH_DELAY_MS = 250;
+
+/** Horizon Scanning for the signed-in account and its active workspace. */
 export function HorizonWorkspace() {
   const { accountId, workspaceId } = useWorkspace();
   if (!accountId || !workspaceId)
@@ -38,7 +55,7 @@ export function HorizonWorkspace() {
         <TableEmptyState>
           <EmptyState
             icon={<HorizonSkeuoIcon />}
-            title="Horizon"
+            title="Horizon Scanning"
             description="Sign in to follow legal and regulatory change."
           />
         </TableEmptyState>
@@ -51,13 +68,19 @@ export function HorizonWorkspace() {
 function Horizon({ workspace }: { workspace: string }) {
   const { activeOrganization } = useWorkspace();
   const orgId = workspace === PERSONAL_WORKSPACE ? null : workspace;
-  const [tab, setTab] = useState<Tab>("inbox");
+  const [tab, setTab] = useQueryParamTab<Tab>(TAB_IDS, "updates");
+  const params = useSearchParams();
+  const [search, setSearch] = useState(() => params.get("q") ?? "");
+  const query = useDebouncedValue(search, SEARCH_DELAY_MS).trim();
+  useEffect(() => rememberInAddress({ q: query }), [query]);
   const [scans, setScans] = useState<HorizonScan[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Counts reads of the scans, so the feed can follow a run's progress. */
   const [revision, setRevision] = useState(0);
   /** The scan being edited, "new" for one being set up, or null. */
   const [editing, setEditing] = useState<HorizonScan | "new" | null>(null);
+
+  const [sharing, setSharing] = useState<HorizonUpdate | null>(null);
 
   const load = useCallback(
     (signal?: AbortSignal) =>
@@ -106,19 +129,101 @@ function Horizon({ workspace }: { workspace: string }) {
     setRevision((n) => n + 1);
   };
 
+  const { filters, change } = useHorizonFilters(scans);
+  const view = tab === "scans" ? null : VIEWS[tab];
+  const feed = useHorizonFeed(
+    workspace,
+    view && {
+      view,
+      sort: filters.sort,
+      scan: filters.scan ?? undefined,
+      relevance: filters.relevance ?? undefined,
+      jurisdiction: filters.jurisdiction ?? undefined,
+      topic: filters.topic ?? undefined,
+      search: query || undefined,
+    },
+    revision,
+  );
+  const updateSelection = useRowSelection(feed.rows, feed.key);
+  // What an action couldn't change stays selected, to be found and retried.
+  const mark = (updates: HorizonUpdate[], state: UpdateMark) =>
+    void feed.mark(updates, state).then(updateSelection.keep);
+
+  const sharedScan = sharing && scans?.find((scan) => scan.id === sharing.scan_id);
+  // Someone without a scan may still have updates shared with them.
+  const nothingYet =
+    scans?.length === 0 &&
+    (view === null ||
+      (view === "inbox" &&
+        feed.rows?.length === 0 &&
+        !query &&
+        !filters.scan &&
+        !filters.relevance));
+
+  const shownScans =
+    query && scans ? scans.filter((scan) => scanMatches(scan, query)) : scans;
+  const scanSelection = useRowSelection(shownScans, tab);
+  const scanActions = useHorizonScanActions({
+    onChanged: changed,
+    onRemoved: removed,
+    onSettled: scanSelection.keep,
+  });
+
+  const selectionMenu = view
+    ? updateSelection.selected.length > 0 && (
+        <SelectionActionsMenu
+          renderItems={(close) => (
+            <UpdateMenuItems
+              updates={updateSelection.selected}
+              onMark={mark}
+              onShare={setSharing}
+              close={close}
+              onDeselect={() => updateSelection.keep([])}
+            />
+          )}
+        />
+      )
+    : scanSelection.selected.length > 0 && (
+        <SelectionActionsMenu
+          renderItems={(close) => (
+            <ScanMenuItems
+              scans={scanSelection.selected}
+              actions={scanActions}
+              onEdit={setEditing}
+              close={close}
+              onDeselect={() => scanSelection.keep([])}
+            />
+          )}
+        />
+      );
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
-      <h1 className="sr-only">Horizon</h1>
+      <h1 className="sr-only">Horizon Scanning</h1>
       <PageHeader
-        breadcrumbs={[{ label: "Horizon", title: "Horizon" }]}
-        actions={[{ type: "new", title: "New scan", onClick: () => setEditing("new") }]}
+        breadcrumbs={[{ label: "Horizon Scanning", title: "Horizon Scanning" }]}
+        actions={[
+          // There from the start, so that loading doesn't move "New scan".
+          !nothingYet && {
+            type: "search",
+            value: search,
+            onChange: setSearch,
+            placeholder: tab === "scans" ? "Search scans…" : "Search updates…",
+          },
+          { type: "new", title: "New scan", onClick: () => setEditing("new") },
+        ]}
       />
-      <TableToolbar items={TABS} active={tab} onChange={setTab} />
+      <TableToolbar
+        items={TABS}
+        active={tab}
+        onChange={setTab}
+        actions={selectionMenu || undefined}
+      />
       {error && !scans ? (
         <TableEmptyState>
           <EmptyState
             tone="error"
-            title="Unable to load Horizon"
+            title="Unable to load Horizon Scanning"
             description={<span role="alert">{error}</span>}
             action={
               <PillButtonUI tone="black" size="sm" onClick={() => void load()}>
@@ -127,7 +232,7 @@ function Horizon({ workspace }: { workspace: string }) {
             }
           />
         </TableEmptyState>
-      ) : scans?.length === 0 ? (
+      ) : nothingYet ? (
         <TableEmptyState>
           <EmptyState
             icon={<HorizonSkeuoIcon />}
@@ -140,21 +245,33 @@ function Horizon({ workspace }: { workspace: string }) {
             }
           />
         </TableEmptyState>
-      ) : tab === "scans" ? (
+      ) : view === null ? (
         <HorizonScans
-          scans={scans}
+          scans={shownScans}
           inOrganization={orgId !== null}
-          onOpen={setEditing}
-          onChanged={changed}
-          onRemoved={removed}
+          selection={scanSelection}
+          actions={scanActions}
+          onEdit={setEditing}
         />
       ) : (
         <HorizonFeed
-          key={tab}
-          workspace={workspace}
-          view={tab}
+          view={view}
+          search={query}
           scans={scans}
-          revision={revision}
+          feed={feed}
+          filters={filters}
+          onFilter={change}
+          selection={updateSelection}
+          onMark={mark}
+          onShare={setSharing}
+        />
+      )}
+      {scanActions.confirmation}
+      {sharing && sharedScan && (
+        <HorizonShareModal
+          update={sharing}
+          scan={sharedScan}
+          onClose={() => setSharing(null)}
         />
       )}
       {editing && (

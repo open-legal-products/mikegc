@@ -17,12 +17,17 @@ vi.mock("../../../lib/dbq/enqueue", () => ({ enqueueDbJob: mocks.enqueueDbJob })
 import {
   createHorizonScan,
   deleteHorizonScan,
+  getHorizonScan,
   getHorizonUpdate,
   listHorizonScans,
+  listHorizonUpdatePeople,
   listHorizonUpdates,
   proposeHorizonScan,
   runHorizonScanNow,
   setHorizonUpdateState,
+  setHorizonUpdateStates,
+  shareHorizonUpdate,
+  unshareHorizonUpdate,
   updateHorizonScan,
 } from "../horizon.service";
 
@@ -30,6 +35,11 @@ const ORG = "org-1";
 const SHARED = "00000000-0000-4000-8000-000000000001";
 const PRIVATE = "00000000-0000-4000-8000-000000000002";
 const PERSONAL = "00000000-0000-4000-8000-000000000003";
+const U_PRIVATE = "66666666-6666-4666-8666-666666666666";
+const U_PERSONAL = "55555555-5555-4555-8555-555555555555";
+const U_SHARED = "77777777-7777-4777-8777-777777777777";
+const U_SHARED_2 = "88888888-8888-4888-8888-888888888888";
+const GONE = "99999999-9999-4999-8999-999999999999";
 
 const input = {
   name: "UK privacy",
@@ -62,12 +72,20 @@ beforeEach(() => {
         { org_id: ORG, user_id: "ben", role: "member" },
         { org_id: ORG, user_id: "olu", role: "owner" },
       ],
+      user_profiles: ["ann", "ben", "olu", "eve"].map((id) => ({
+        user_id: id, email: `${id}@firm.example`, display_name: id === "eve" ? null : id,
+      })),
       horizon_scans: [
         row(SHARED, { visibility: "organization" }),
         row(PRIVATE, {}),
         row(PERSONAL, { org_id: null }),
       ],
-      horizon_updates: [{ id: "u-private", scan_id: PRIVATE }, { id: "u-shared", scan_id: SHARED }],
+      horizon_updates: [
+        { id: U_PRIVATE, scan_id: PRIVATE, relevance_reason: "Our client is exposed." },
+        { id: U_PERSONAL, scan_id: PERSONAL },
+        { id: U_SHARED, scan_id: SHARED },
+        { id: U_SHARED_2, scan_id: SHARED },
+      ],
     },
     { horizon_feed: () => ({ data: [], error: null }) },
   );
@@ -85,6 +103,16 @@ describe("who sees and manages a scan", () => {
     expect(await ids("ben", ORG)).toEqual([[SHARED, false]]);
     expect(await ids("olu", ORG)).toEqual([[SHARED, true]]);
     expect(await ids("eve", ORG)).toEqual([]);
+  });
+
+  it("opens one scan by the same rule as the list", async () => {
+    const open = (userId: string, scanId: string) => getHorizonScan(memory.db, { userId, scanId });
+    expect(await open("ben", SHARED)).toMatchObject({ data: { id: SHARED, can_manage: false } });
+    expect(await open("olu", SHARED)).toMatchObject({ data: { can_manage: true, is_creator: false } });
+    expect(kind(await open("olu", PRIVATE))).toBe("not_found");
+    expect(kind(await open("olu", PERSONAL))).toBe("not_found");
+    expect(kind(await open("eve", SHARED))).toBe("not_found");
+    expect((await open("ben", SHARED)) as { data: object }).not.toHaveProperty("data.user_id");
   });
 
   it("never says whose id or key a scan runs as", async () => {
@@ -124,24 +152,142 @@ describe("who sees and manages a scan", () => {
     await feed("ben");
     expect(memory.rpcCalls).toMatchObject([{ args: { p_user_id: "ben", p_scan_ids: [SHARED] } }]);
     expect(await feed("ben", { scan: PRIVATE })).toMatchObject({ data: { updates: [] } });
-    expect(await feed("eve")).toMatchObject({ data: { updates: [] } });
     expect(memory.rpcCalls).toHaveLength(1);
     expect(kind(await feed("ben", { relevance: "urgent" }))).toBe("validation");
+    await feed("ben", { search: "  children's data " });
+    await feed("ben", { search: " " });
+    expect(memory.rpcCalls.slice(1)).toMatchObject([
+      { args: { p_search: "children's data" } },
+      { args: { p_search: null } },
+    ]);
   });
 
   it("lets only those people open or mark an update", async () => {
-    expect(kind(await getHorizonUpdate(memory.db, { ...as("ben"), updateId: "u-private" }))).toBe("not_found");
+    expect(kind(await getHorizonUpdate(memory.db, { ...as("ben"), updateId: U_PRIVATE }))).toBe("not_found");
     expect(
-      kind(await setHorizonUpdateState(memory.db, { ...as("ben"), updateId: "u-private", body: { read: true } })),
+      kind(await setHorizonUpdateState(memory.db, { ...as("ben"), updateId: U_PRIVATE, body: { read: true } })),
     ).toBe("not_found");
     const mark = (body: unknown) =>
-      setHorizonUpdateState(memory.db, { ...as("ben"), updateId: "u-shared", body });
+      setHorizonUpdateState(memory.db, { ...as("ben"), updateId: U_SHARED, body });
     await mark({ saved: true });
     await mark({ read: true });
     expect(memory.rows("horizon_update_states")).toEqual([
       expect.objectContaining({ user_id: "ben", saved_at: expect.any(String), read_at: expect.any(String) }),
     ]);
     expect(kind(await mark({}))).toBe("validation");
+  });
+
+  it("marks several at once, leaving out those the caller can't see", async () => {
+    const mark = (body: unknown) => setHorizonUpdateStates(memory.db, { ...as("ben"), body });
+    const ids = [U_SHARED, U_PRIVATE, U_SHARED_2, GONE];
+    expect(await mark({ ids, read: true })).toEqual({
+      ok: true,
+      data: { ids: [U_SHARED, U_SHARED_2], state: { read_at: expect.any(String) } },
+    });
+    await mark({ ids: [U_SHARED], dismissed: true });
+    expect(memory.rows("horizon_update_states")).toEqual([
+      expect.objectContaining({ update_id: U_SHARED, user_id: "ben", read_at: expect.any(String), dismissed_at: expect.any(String) }),
+      expect.not.objectContaining({ dismissed_at: expect.any(String) }),
+    ]);
+    expect(await mark({ ids: [U_PRIVATE], read: true })).toMatchObject({ data: { ids: [] } });
+    for (const body of [{ ids: [], read: true }, { ids: ["x"], read: true }, { ids: [U_SHARED] }])
+      expect(kind(await mark(body))).toBe("validation");
+  });
+});
+
+describe("sharing one update", () => {
+  const share = (userId: string, email: string, updateId = U_PRIVATE) =>
+    shareHorizonUpdate(memory.db, { userId, updateId, body: { email } });
+  const open = (userId: string, updateId = U_PRIVATE) =>
+    getHorizonUpdate(memory.db, { userId, updateId });
+
+  it("opens the update to that person, and nothing of its scan", async () => {
+    expect(await share("ann", " Ben@Firm.example ")).toMatchObject({
+      ok: true,
+      data: {
+        owner: { user_id: "ann", role: "owner" },
+        members: [{ user_id: "ben", email: "ben@firm.example", role: "viewer" }],
+      },
+    });
+    expect(await open("ben")).toMatchObject({
+      data: { id: U_PRIVATE, scan_id: null, org_id: ORG, shared_by: "ann", relevance_reason: "" },
+    });
+    expect(kind(await getHorizonScan(memory.db, { ...as("ben"), scanId: PRIVATE }))).toBe("not_found");
+    expect(kind(await open("olu"))).toBe("not_found");
+    // Its owner's own view of it is as before.
+    expect(await open("ann")).toMatchObject({
+      data: { scan_id: PRIVATE, shared_by: null, relevance_reason: "Our client is exposed." },
+    });
+  });
+
+  it("lets them mark it for themselves until it is taken back", async () => {
+    await share("ann", "ben@firm.example");
+    await share("ann", "ben@firm.example");
+    expect(memory.rows("horizon_update_shares")).toHaveLength(1);
+    const mark = () =>
+      setHorizonUpdateStates(memory.db, { ...as("ben"), body: { ids: [U_PRIVATE, U_SHARED], read: true } });
+    expect(await mark()).toMatchObject({ data: { ids: [U_PRIVATE, U_SHARED] } });
+    expect(
+      kind(await setHorizonUpdateState(memory.db, { ...as("ben"), updateId: U_PRIVATE, body: { saved: true } })),
+    ).toBe("ok");
+    expect(await open("ann")).toMatchObject({ data: { read_at: null, saved_at: null } });
+    expect(
+      await unshareHorizonUpdate(memory.db, { ...as("ann"), updateId: U_PRIVATE, personId: "ben" }),
+    ).toMatchObject({ data: { members: [] } });
+    expect(kind(await open("ben"))).toBe("not_found");
+    expect(await mark()).toMatchObject({ data: { ids: [U_SHARED] } });
+  });
+
+  it("is for the scan's creator alone", async () => {
+    await share("ann", "ben@firm.example");
+    for (const userId of ["ben", "olu", "eve"]) {
+      expect(kind(await share(userId, "olu@firm.example"))).toBe("not_found");
+      expect(kind(await listHorizonUpdatePeople(memory.db, { userId, updateId: U_PRIVATE }))).toBe("not_found");
+      expect(
+        kind(await unshareHorizonUpdate(memory.db, { userId, updateId: U_PRIVATE, personId: "ben" })),
+      ).toBe("not_found");
+    }
+    expect(memory.rows("horizon_update_shares")).toHaveLength(1);
+  });
+
+  it("keeps an organization's updates inside it", async () => {
+    expect(await share("ann", "eve@firm.example")).toMatchObject({
+      kind: "validation", detail: "eve@firm.example is not a member of this organization.",
+    });
+    // One found in Personal can go to anyone with an account.
+    expect(kind(await share("ann", "eve@firm.example", U_PERSONAL))).toBe("ok");
+    expect(await open("eve", U_PERSONAL)).toMatchObject({ data: { org_id: null, shared_by: "ann" } });
+  });
+
+  it("refuses what would change nothing", async () => {
+    expect(kind(await share("ann", "ann@firm.example"))).toBe("validation");
+    expect(kind(await share("ann", "nobody@firm.example"))).toBe("validation");
+    expect(kind(await share("ann", "not an address"))).toBe("validation");
+    // Every member can already open a public scan's updates.
+    expect(kind(await share("ann", "ben@firm.example", U_SHARED))).toBe("conflict");
+    expect(memory.rows("horizon_update_shares")).toHaveLength(0);
+  });
+
+  it("puts shared updates in the feed, by name and never by id", async () => {
+    const rpc = { id: U_PRIVATE, scan_id: null, shared_by: "ann" };
+    memory = memoryDb(
+      { ...memory.tables, horizon_scans: [] },
+      { horizon_feed: () => ({ data: [rpc, { ...rpc, id: GONE, shared_by: "left" }], error: null }) },
+    );
+    const feed = (workspace: string, query = {}) =>
+      listHorizonUpdates(memory.db, { ...as("ben"), workspace, query });
+    // Someone without a scan of their own still has these.
+    expect(await feed(ORG)).toMatchObject({
+      data: { updates: [{ shared_by: "ann", org_id: ORG }, { shared_by: "Another person" }] },
+    });
+    await feed("personal", { scan: "shared" });
+    expect(memory.rpcCalls).toMatchObject([
+      { args: { p_scan_ids: [], p_shared: true, p_shared_org: ORG } },
+      { args: { p_scan_ids: [], p_shared: true, p_shared_org: null } },
+    ]);
+    // One scan's updates are only its own.
+    await feed(ORG, { scan: PRIVATE });
+    expect(memory.rpcCalls).toHaveLength(2);
   });
 });
 

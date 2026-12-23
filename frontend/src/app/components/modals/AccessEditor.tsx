@@ -338,6 +338,7 @@ function OrganizationAssignmentList({
     disabled,
     onRemove,
     onRoleChange,
+    rolesFixed = false,
     ownerRoleImplied = false,
 }: {
     label: string;
@@ -356,6 +357,8 @@ function OrganizationAssignmentList({
         assignment: OrganizationAccessAssignment,
         role: AccessAssignmentRole,
     ) => Promise<unknown> | unknown;
+    /** The roles are shown but there is no other to choose. */
+    rolesFixed?: boolean;
     /**
      * For a list that is headed as a list of owners: an Owner row then says
      * nothing its heading has not, so it carries no role and reads as a
@@ -414,7 +417,9 @@ function OrganizationAssignmentList({
                                         }
                                         // The creator is always an Owner.
                                         editable={
-                                            !disabled && !assignment.isCreator
+                                            !disabled &&
+                                            !rolesFixed &&
+                                            !assignment.isCreator
                                         }
                                         disabled={false}
                                         loading={false}
@@ -478,6 +483,7 @@ export function OrganizationAccessEditor({
     currentUserEmail,
     visibility = "private",
     publicMemberRole = "editor",
+    viewOnly = false,
     onAssign,
     onRemove,
 }: {
@@ -520,6 +526,8 @@ export function OrganizationAccessEditor({
      * so editing is handed out person by person as on a private item.
      */
     publicMemberRole?: "editor" | "viewer";
+    /** For an item with nothing to edit: people are added as Viewers. */
+    viewOnly?: boolean;
     onAssign: (
         member: AccessRow,
         role: AccessAssignmentRole,
@@ -605,7 +613,9 @@ export function OrganizationAccessEditor({
     const organizationLabel = organizationName || "the organisation";
     const peopleDescription = isPublic
         ? `Everyone in ${organizationLabel} can already open and run this ${resourceNoun}. Add members who should edit or own it; they are added as Editors, and you can change a person's role in the list below.`
-        : `Share this ${resourceNoun} with members of ${organizationLabel}. They are added as Editors; change a person's role in the list below. It cannot be shared outside the organisation.`;
+        : viewOnly
+          ? `Share this ${resourceNoun} with members of ${organizationLabel}, who can then read it. It cannot be shared outside the organisation.`
+          : `Share this ${resourceNoun} with members of ${organizationLabel}. They are added as Editors; change a person's role in the list below. It cannot be shared outside the organisation.`;
     const ownerDescription = resourceNoun === "skill"
         ? `Add ${organizationLabel} members as owners to manage access to this skill. Only its creator and authorised organisation admins can edit published instructions and assets.`
         : `Add ${organizationLabel} members as owners with rights to manage access, settings and delete the ${resourceNoun}. Everyone in ${organizationLabel} can already open and edit it.`;
@@ -636,9 +646,10 @@ export function OrganizationAccessEditor({
                         onSelect={(member) => onAssign(member, "owner")}
                     />
                 ) : (
-                    // Everybody is added as an Editor. Whoever needs more or
-                    // less is changed in their row below, where the role can
-                    // be seen beside the person it belongs to.
+                    // Everybody is added as an Editor, unless there is nothing
+                    // to edit. Whoever needs more or less is changed in their
+                    // row below, where the role can be seen beside the person
+                    // it belongs to.
                     <OrganizationMemberPicker
                         id="organization-people-picker"
                         label="People"
@@ -646,7 +657,9 @@ export function OrganizationAccessEditor({
                         description={peopleDescription}
                         members={availableMembers}
                         disabled={pickerDisabled}
-                        onSelect={(member) => onAssign(member, "editor")}
+                        onSelect={(member) =>
+                            onAssign(member, viewOnly ? "viewer" : "editor")
+                        }
                     />
                 )}
                 <OrganizationAssignmentList
@@ -667,6 +680,7 @@ export function OrganizationAccessEditor({
                     onRoleChange={(assignment, role) =>
                         onAssign(assignment, role)
                     }
+                    rolesFixed={viewOnly}
                     // A public item's list is its owners.
                     ownerRoleImplied={pickOwners}
                 />
@@ -755,6 +769,8 @@ export function AccessEditor({
     onRoleChange,
     onRemove,
     error,
+    viewOnly = false,
+    resourceNoun = "item",
 }: {
     scope: AccessScope;
     rows: AccessRow[];
@@ -776,6 +792,9 @@ export function AccessEditor({
     ) => Promise<unknown> | unknown;
     onRemove?: (row: AccessRow) => Promise<unknown> | unknown;
     error?: string | null;
+    /** For an item with nothing to edit: there is no role to choose. */
+    viewOnly?: boolean;
+    resourceNoun?: string;
 }) {
     const roleOptions = PROJECT_ROLES;
     const normalizedCurrentEmail = currentUserEmail?.trim().toLowerCase();
@@ -792,30 +811,38 @@ export function AccessEditor({
                             </h2>
                         }
                         tooltipId="access-role-rights"
-                        infoLabel="About access roles"
+                        infoLabel={
+                            viewOnly
+                                ? `About sharing this ${resourceNoun}`
+                                : "About access roles"
+                        }
                     >
-                        <div>
-                            <p className="mb-2 text-xs font-medium text-gray-700">
-                                Roles and rights
-                            </p>
-                            <dl className="space-y-2">
-                                {PROJECT_ROLES.map((role) => (
-                                    <div
-                                        key={role}
-                                        className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2 text-xs"
-                                    >
-                                        <dt
-                                            className={`font-medium ${accessRoleTextTone(role)}`}
+                        {viewOnly ? (
+                            `People you add can read this ${resourceNoun}.`
+                        ) : (
+                            <div>
+                                <p className="mb-2 text-xs font-medium text-gray-700">
+                                    Roles and rights
+                                </p>
+                                <dl className="space-y-2">
+                                    {PROJECT_ROLES.map((role) => (
+                                        <div
+                                            key={role}
+                                            className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2 text-xs"
                                         >
-                                            {accessRoleLabel(role)}
-                                        </dt>
-                                        <dd className="leading-4 text-gray-500">
-                                            {PROJECT_ROLE_DESCRIPTIONS[role]}
-                                        </dd>
-                                    </div>
-                                ))}
-                            </dl>
-                        </div>
+                                            <dt
+                                                className={`font-medium ${accessRoleTextTone(role)}`}
+                                            >
+                                                {accessRoleLabel(role)}
+                                            </dt>
+                                            <dd className="leading-4 text-gray-500">
+                                                {PROJECT_ROLE_DESCRIPTIONS[role]}
+                                            </dd>
+                                        </div>
+                                    ))}
+                                </dl>
+                            </div>
+                        )}
                     </InfoLabelTooltip>
                     <AddUserInput
                         onAdd={onAdd}
@@ -826,37 +853,39 @@ export function AccessEditor({
                         submitLabel="Add"
                         submitVariant="attached"
                         inputEndControl={
-                            <Dropdown>
-                                <DropdownTrigger asChild>
-                                    <button
-                                        type="button"
-                                        aria-label={`Role for the new recipient: ${accessRoleLabel(newRole)}`}
-                                        disabled={busy}
-                                        className={`${INPUT_GROUP_ROLE_TRIGGER_CLASS} bg-transparent ${accessRoleTextTone(newRole)}`}
-                                    >
-                                        <span>{accessRoleLabel(newRole)}</span>
-                                        <ChevronDown className="h-3 w-3 shrink-0 text-gray-300" />
-                                    </button>
-                                </DropdownTrigger>
-                                <DropdownContent
-                                    align="end"
-                                    className="w-32"
-                                >
-                                    {PROJECT_ROLES.map((role) => (
-                                        <DropdownItem
-                                            key={role}
-                                            selected={newRole === role}
-                                            onSelect={() => onNewRoleChange(role)}
-                                            className={`flex items-center justify-between ${accessRoleMenuTone(role)}`}
+                            viewOnly ? undefined : (
+                                <Dropdown>
+                                    <DropdownTrigger asChild>
+                                        <button
+                                            type="button"
+                                            aria-label={`Role for the new recipient: ${accessRoleLabel(newRole)}`}
+                                            disabled={busy}
+                                            className={`${INPUT_GROUP_ROLE_TRIGGER_CLASS} bg-transparent ${accessRoleTextTone(newRole)}`}
                                         >
-                                            <span>{accessRoleLabel(role)}</span>
-                                            {newRole === role ? (
-                                                <Check className="h-3.5 w-3.5 text-gray-300" />
-                                            ) : null}
-                                        </DropdownItem>
-                                    ))}
-                                </DropdownContent>
-                            </Dropdown>
+                                            <span>{accessRoleLabel(newRole)}</span>
+                                            <ChevronDown className="h-3 w-3 shrink-0 text-gray-300" />
+                                        </button>
+                                    </DropdownTrigger>
+                                    <DropdownContent
+                                        align="end"
+                                        className="w-32"
+                                    >
+                                        {PROJECT_ROLES.map((role) => (
+                                            <DropdownItem
+                                                key={role}
+                                                selected={newRole === role}
+                                                onSelect={() => onNewRoleChange(role)}
+                                                className={`flex items-center justify-between ${accessRoleMenuTone(role)}`}
+                                            >
+                                                <span>{accessRoleLabel(role)}</span>
+                                                {newRole === role ? (
+                                                    <Check className="h-3.5 w-3.5 text-gray-300" />
+                                                ) : null}
+                                            </DropdownItem>
+                                        ))}
+                                    </DropdownContent>
+                                </Dropdown>
+                            )
                         }
                         className="bg-white focus-within:bg-white"
                     />

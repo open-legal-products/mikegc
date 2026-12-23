@@ -1,35 +1,10 @@
 <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="dial" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#E5E7EB"/>
-    </linearGradient>
     <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FCD34D"/>
-      <stop offset="1" stop-color="#F59E0B"/>
+      <stop offset="0" stop-color="#60A5FA"/>
+      <stop offset="1" stop-color="#2563EB"/>
     </linearGradient>
-    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#6B7280"/>
-      <stop offset="0.55" stop-color="#4B5563"/>
-      <stop offset="1" stop-color="#1F2937"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#9CA3AF"/>
-      <stop offset="1" stop-color="#1F2937"/>
-    </linearGradient>
-    <radialGradient id="sheen">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="face"><circle cx="32" cy="32" r="25"/></clipPath>
   </defs>
-  <circle cx="32" cy="32" r="26" fill="url(#dial)"/>
-  <g clip-path="url(#face)">
-    <circle cx="32" cy="37" r="12" fill="url(#sun)"/>
-    <path d="M32 12 V18 M14.5 19.5 L18.8 23.8 M49.5 19.5 L45.2 23.8" stroke="#F59E0B" stroke-width="3" stroke-linecap="round"/>
-    <rect x="4" y="37" width="56" height="24" fill="url(#sea)"/>
-    <path d="M20 44 H44 M25 50 H39" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="2.5" stroke-linecap="round"/>
-    <ellipse cx="22" cy="40" rx="10" ry="2.5" fill="url(#sheen)" opacity="0.35"/>
-  </g>
-  <circle cx="32" cy="32" r="26" fill="none" stroke="url(#rim)" stroke-width="3.5"/>
+  <path d="M11 34 A21 21 0 0 1 53 34 Z" fill="url(#sun)"/>
+  <path d="M6 43.5 H58 M18 54 H46" stroke="#64748B" stroke-width="5.5" stroke-linecap="round"/>
 </svg>

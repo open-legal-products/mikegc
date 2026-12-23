@@ -9,6 +9,33 @@ import type {
 /** A change to what one person has done with an update. */
 export type UpdateMark = { read?: boolean; saved?: boolean; dismissed?: boolean };
 
+/** Names a mark that couldn't be made, for the failure notice. */
+export const markAction = (state: UpdateMark) =>
+  state.saved ? "save the update" : state.dismissed ? "dismiss the update" : "change the update";
+
+export const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** How often a scan that is running is looked at again. */
+export const RUNNING_POLL_MS = 10_000;
+
+/** Whether every word searched for is somewhere in a scan, in any order. */
+export function scanMatches(scan: HorizonScan, search: string) {
+  const text = [
+    scan.name,
+    scan.intent,
+    ...scan.jurisdictions,
+    ...scan.topics,
+    ...scan.industries,
+    ...scan.sources.map((source) => source.name),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return search
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => text.includes(word));
+}
+
 export const RELEVANCE_LABELS: Record<HorizonRelevance, string> = {
   high: "High",
   medium: "Medium",

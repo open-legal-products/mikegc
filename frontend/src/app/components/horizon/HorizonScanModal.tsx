@@ -14,7 +14,7 @@ import { JURISDICTION_OPTIONS } from "@/app/lib/jurisdictionOptions";
 import { createHorizonScan, proposeHorizonScan, updateHorizonScan } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
 import { HorizonSourcesField } from "./HorizonSourcesField";
-import { FREQUENCY_LABELS, formatHorizonTime, runProblem } from "./horizonLabels";
+import { FREQUENCY_LABELS } from "./horizonLabels";
 
 const EMPTY: HorizonScanInput = {
   name: "",
@@ -41,38 +41,6 @@ const inputOf = (scan: HorizonScan): HorizonScanInput => ({
   search_web: scan.search_web,
   frequency: scan.frequency,
 });
-
-/** What the last run did, and anything that needs the person's attention. */
-function LastRun({ scan }: { scan: HorizonScan }) {
-  const problem = runProblem(scan);
-  const run = scan.last_run;
-  if (!scan.last_run_at) return null;
-  return (
-    <section aria-label="Last run" className="space-y-1 text-xs text-gray-500">
-      <p>
-        Last run {formatHorizonTime(scan.last_run_at)}
-        {run &&
-          `: ${run.checked} new ${run.checked === 1 ? "page" : "pages"} checked, ${run.added} ${run.added === 1 ? "update" : "updates"} added`}
-        .
-      </p>
-      {problem && <p className="text-red-600">{problem}</p>}
-      {run && !problem && run.failed_sources.length > 0 && (
-        <p className="text-amber-700 [overflow-wrap:anywhere]">
-          Couldn&apos;t read: {run.failed_sources.join(", ")}.
-        </p>
-      )}
-      {run && !problem && run.web_search === "failed" && (
-        <p className="text-amber-700">The web search didn&apos;t complete.</p>
-      )}
-      {run && !problem && scan.search_web && run.web_search === "off" && (
-        <p className="text-amber-700">
-          The web wasn&apos;t searched: web search is off in Settings for the model this
-          scan uses.
-        </p>
-      )}
-    </section>
-  );
-}
 
 /**
  * Sets a scan up, or changes one. A new scan starts from a description, which
@@ -101,13 +69,13 @@ export function HorizonScanModal({
   const [value, setValue] = useState(scan ? inputOf(scan) : EMPTY);
   const [visibility, setVisibility] = useState(scan?.visibility ?? "private");
   const [busy, setBusy] = useState(false);
-  const readOnly = !!scan && !scan.can_manage;
-  const locked = busy || readOnly;
+  /** They tried to save a scan with nothing to watch. */
+  const [warned, setWarned] = useState(false);
   const change = (patch: Partial<HorizonScanInput>) =>
     setValue((current) => ({ ...current, ...patch }));
   const watchesSomething =
     value.sources.length > 0 || (value.search_web && value.topics.length > 0);
-  const ready = !!value.name.trim() && !!value.intent.trim() && watchesSomething;
+  const ready = !!value.name.trim() && !!value.intent.trim();
   const spinner = busy ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined;
 
   async function attempt(action: string, work: () => Promise<void>) {
@@ -122,12 +90,14 @@ export function HorizonScanModal({
     }
   }
   const propose = () =>
-    attempt("draft the scan", async () => {
+    attempt("generate the scan", async () => {
       setValue(await proposeHorizonScan(description.trim(), orgId));
       setStep("settings");
     });
   const save = () => {
-    if (!ready || readOnly) return;
+    if (!ready) return;
+    setWarned(!watchesSomething);
+    if (!watchesSomething) return;
     return attempt(scan ? "save the scan" : "create the scan", async () => {
       const input = { ...value, name: value.name.trim(), intent: value.intent.trim() };
       onSaved(
@@ -147,9 +117,12 @@ export function HorizonScanModal({
       <Modal
         open
         onClose={() => !busy && onClose()}
-        breadcrumbs={["Horizon", "New scan"]}
+        className="h-auto max-h-[calc(100vh-2rem)]"
+        breadcrumbs={["Horizon Scanning", "New scan"]}
         secondaryAction={{
-          label: "Set up myself",
+          label: "Enter Manually",
+          // Black.
+          variant: "primary",
           disabled: busy,
           onClick: () => {
             change({ intent: description.trim() });
@@ -157,7 +130,7 @@ export function HorizonScanModal({
           },
         }}
         primaryAction={{
-          label: busy ? "Drafting…" : "Draft scan",
+          label: busy ? "Generating…" : "Generate scan",
           icon: spinner,
           disabled: busy || !description.trim(),
           onClick: () => void propose(),
@@ -171,7 +144,9 @@ export function HorizonScanModal({
             if (description.trim()) void propose();
           }}
         >
-          <FieldLabel htmlFor={describeId}>What should it watch for?</FieldLabel>
+          <FieldLabel htmlFor={describeId}>
+            Describe the regulatory changes to be reviewed
+          </FieldLabel>
           <ModalTextarea
             id={describeId}
             className="min-h-40"
@@ -179,13 +154,8 @@ export function HorizonScanModal({
             maxLength={2000}
             disabled={busy}
             autoFocus
-            placeholder="New rules and enforcement on children's data in the UK and EU that would affect a consumer app with teenage users"
             onChange={(event) => setDescription(event.target.value)}
           />
-          <p className="mt-2 text-xs text-gray-500">
-            This drafts the jurisdictions, topics and sources for you to check before
-            anything runs.
-          </p>
         </form>
       </Modal>
     );
@@ -194,25 +164,30 @@ export function HorizonScanModal({
     <Modal
       open
       onClose={() => !busy && onClose()}
-      breadcrumbs={["Horizon", scan ? scan.name : "New scan"]}
+      breadcrumbs={["Horizon Scanning", scan ? scan.name : "New scan"]}
       backAction={
         scan
           ? undefined
           : { label: "Back", disabled: busy, onClick: () => setStep("describe") }
       }
-      primaryAction={
-        readOnly
-          ? undefined
-          : {
-              label: scan ? "Save" : "Create scan",
-              icon: spinner,
-              disabled: busy || !ready,
-              onClick: () => void save(),
-            }
+      footerStatus={
+        warned && !watchesSomething ? (
+          <span role="alert" className="text-sm text-amber-700">
+            {value.search_web
+              ? "Add a source or a topic first."
+              : "Add a source first, or a topic with web search on."}
+          </span>
+        ) : undefined
       }
+      primaryAction={{
+        label: scan ? "Save" : "Create scan",
+        icon: spinner,
+        disabled: busy || !ready,
+        onClick: () => void save(),
+      }}
       cancelAction={
         scan
-          ? { label: readOnly ? "Close" : "Cancel", onClick: onClose, disabled: busy }
+          ? { label: "Cancel", onClick: onClose, disabled: busy }
           : false
       }
     >
@@ -232,18 +207,17 @@ export function HorizonScanModal({
             value={value.name}
             maxLength={120}
             placeholder="Add scan name"
-            disabled={locked}
+            disabled={busy}
             onChange={(event) => change({ name: event.target.value })}
           />
         </div>
-        {scan && <LastRun scan={scan} />}
         <div>
           <FieldLabel htmlFor={intentId}>What it watches for</FieldLabel>
           <ModalTextarea
             id={intentId}
             value={value.intent}
             maxLength={2000}
-            disabled={locked}
+            disabled={busy}
             placeholder="What would matter, and to whom"
             onChange={(event) => change({ intent: event.target.value })}
           />
@@ -256,32 +230,32 @@ export function HorizonScanModal({
           value={value.jurisdictions}
           placeholder="United Kingdom, European Union"
           options={JURISDICTION_OPTIONS}
-          disabled={locked}
+          disabled={busy}
           onChange={(jurisdictions) => change({ jurisdictions })}
         />
         <PlaybookListField
           label="Topics"
           value={value.topics}
           placeholder="Children's data, Online safety"
-          disabled={locked}
+          disabled={busy}
           onChange={(topics) => change({ topics })}
         />
         <PlaybookListField
           label="Industries"
           value={value.industries}
           placeholder="Consumer apps"
-          disabled={locked}
+          disabled={busy}
           onChange={(industries) => change({ industries })}
         />
         <HorizonSourcesField
           value={value.sources}
-          disabled={locked}
+          disabled={busy}
           onChange={(sources) => change({ sources })}
         />
         <div>
           <ToggleSwitchUI
             checked={value.search_web}
-            disabled={locked}
+            disabled={busy}
             onCheckedChange={(search_web) => change({ search_web })}
           >
             Also search the web
@@ -297,7 +271,7 @@ export function HorizonScanModal({
             id={frequencyId}
             value={value.frequency}
             options={FREQUENCIES}
-            disabled={locked}
+            disabled={busy}
             onChange={(frequency) => change({ frequency: frequency as HorizonFrequency })}
           />
           <p className="mt-1.5 text-xs text-gray-500">
@@ -311,13 +285,8 @@ export function HorizonScanModal({
             onChange={setVisibility}
             organizationName={organizationName}
             resourceNoun="scan"
-            disabled={locked || (!!scan && !scan.is_creator)}
+            disabled={busy || (!!scan && !scan.is_creator)}
           />
-        )}
-        {!readOnly && !watchesSomething && (
-          <p className="text-xs text-gray-500">
-            Add at least one source, or a topic to search the web for.
-          </p>
         )}
       </form>
     </Modal>

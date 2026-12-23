@@ -12,12 +12,17 @@ import {
   HORIZON_SOURCE_CATALOGUE,
   createHorizonScan,
   deleteHorizonScan,
+  getHorizonScan,
   getHorizonUpdate,
   listHorizonScans,
+  listHorizonUpdatePeople,
   listHorizonUpdates,
   proposeHorizonScan,
   runHorizonScanNow,
   setHorizonUpdateState,
+  setHorizonUpdateStates,
+  shareHorizonUpdate,
+  unshareHorizonUpdate,
   updateHorizonScan,
 } from "./horizon.service";
 
@@ -31,6 +36,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 for (const [param, detail] of [
   ["scanId", "Scan not found."],
   ["updateId", "Update not found."],
+  ["personId", "Person not found."],
 ] as const) {
   horizonRouter.param(param, (_req, res, next, value) => {
     if (UUID_RE.test(String(value))) next();
@@ -80,6 +86,10 @@ horizonRouter.post(
   "/scans",
   route((db, userId, req) => createHorizonScan(db, { userId, body: req.body }), 201),
 );
+horizonRouter.get(
+  "/scans/:scanId",
+  route((db, userId, req) => getHorizonScan(db, { userId, scanId: req.params.scanId })),
+);
 horizonRouter.patch(
   "/scans/:scanId",
   route((db, userId, req) =>
@@ -96,6 +106,10 @@ horizonRouter.post(
 );
 
 horizonRouter.get("/updates", workspaceRoute(listHorizonUpdates));
+horizonRouter.patch(
+  "/updates",
+  route((db, userId, req) => setHorizonUpdateStates(db, { userId, body: req.body })),
+);
 horizonRouter.get(
   "/updates/:updateId",
   route((db, userId, req) => getHorizonUpdate(db, { userId, updateId: req.params.updateId })),
@@ -104,6 +118,29 @@ horizonRouter.patch(
   "/updates/:updateId",
   route((db, userId, req) =>
     setHorizonUpdateState(db, { userId, updateId: req.params.updateId, body: req.body }),
+  ),
+);
+
+horizonRouter.get(
+  "/updates/:updateId/people",
+  route((db, userId, req) =>
+    listHorizonUpdatePeople(db, { userId, updateId: req.params.updateId }),
+  ),
+);
+horizonRouter.post(
+  "/updates/:updateId/people",
+  route((db, userId, req) =>
+    shareHorizonUpdate(db, { userId, updateId: req.params.updateId, body: req.body }),
+  ),
+);
+horizonRouter.delete(
+  "/updates/:updateId/people/:personId",
+  route((db, userId, req) =>
+    unshareHorizonUpdate(db, {
+      userId,
+      updateId: req.params.updateId,
+      personId: req.params.personId,
+    }),
   ),
 );
 

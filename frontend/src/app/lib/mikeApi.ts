@@ -11,11 +11,13 @@ import type {
     OrgDepartureResolution,
     HorizonCatalogueSource,
     HorizonFeedPage,
+    HorizonMarked,
     HorizonRelevance,
     HorizonScan,
     HorizonScanInput,
     HorizonSort,
     HorizonUpdate,
+    HorizonUpdatePeople,
     HorizonView,
     IntakeAction,
     IntakeAutomationSettings,
@@ -5101,6 +5103,7 @@ export type HorizonFeedQuery = {
     relevance?: HorizonRelevance;
     jurisdiction?: string;
     topic?: string;
+    search?: string;
     offset?: number;
 };
 const horizonScanPath = (id: string) => `/horizon/scans/${encodeURIComponent(id)}`;
@@ -5114,6 +5117,9 @@ export function listHorizonSources() {
 export function listHorizonScans(workspace: string, signal?: AbortSignal) {
     return apiRequest<HorizonScan[]>("horizon.scans",
         `/horizon/scans?${new URLSearchParams({ workspace })}`, { signal });
+}
+export function getHorizonScan(id: string, signal?: AbortSignal) {
+    return apiRequest<HorizonScan>("horizon.scans", horizonScanPath(id), { signal });
 }
 /** Settings drafted from a description, for the person to adjust; saves nothing. */
 export function proposeHorizonScan(description: string, orgId: string | null) {
@@ -5144,8 +5150,20 @@ export function listHorizonUpdates(workspace: string, query: HorizonFeedQuery, s
         if (value !== undefined) params.set(name, String(value));
     return apiRequest<HorizonFeedPage>("horizon.feed", `/horizon/updates?${params}`, { signal });
 }
-export function getHorizonUpdate(id: string) {
-    return apiRequest<HorizonUpdate>("horizon.feed", horizonUpdatePath(id));
+export function getHorizonUpdate(id: string, signal?: AbortSignal) {
+    return apiRequest<HorizonUpdate>("horizon.feed", horizonUpdatePath(id), { signal });
+}
+const horizonPeoplePath = (updateId: string) => `${horizonUpdatePath(updateId)}/people`;
+/** Who can read a private scan's update. For the scan's creator, who shares it. */
+export function getHorizonUpdatePeople(id: string) {
+    return apiRequest<HorizonUpdatePeople>("horizon.feed", horizonPeoplePath(id));
+}
+export function shareHorizonUpdate(id: string, email: string) {
+    return apiRequest<HorizonUpdatePeople>("horizon.feed", horizonPeoplePath(id), jsonBody("POST", { email }));
+}
+export function unshareHorizonUpdate(id: string, personId: string) {
+    return apiRequest<HorizonUpdatePeople>("horizon.feed",
+        `${horizonPeoplePath(id)}/${encodeURIComponent(personId)}`, { method: "DELETE" });
 }
 /** Mark an update read, saved or dismissed, for this person alone. */
 export function markHorizonUpdate(
@@ -5153,4 +5171,11 @@ export function markHorizonUpdate(
     state: { read?: boolean; saved?: boolean; dismissed?: boolean },
 ) {
     return apiRequest<HorizonUpdate>("horizon.feed", horizonUpdatePath(id), jsonBody("PATCH", state));
+}
+/** The same for up to 100 updates in one request. */
+export function markHorizonUpdates(
+    ids: string[],
+    state: { read?: boolean; saved?: boolean; dismissed?: boolean },
+) {
+    return apiRequest<HorizonMarked>("horizon.feed", "/horizon/updates", jsonBody("PATCH", { ids, ...state }));
 }

@@ -74,7 +74,7 @@ export const FEATURE_LABELS: Record<string, string> = {
   chat_title: "Chat titles",
   intake_agent: "Intake triage",
   intake_preprocess: "Intake preprocessing",
-  horizon_scan: "Horizon scanning",
+  horizon_scan: "Horizon Scanning",
 };
 
 export const KEY_SOURCE_LABELS: Record<string, string> = {

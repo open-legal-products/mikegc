@@ -133,6 +133,20 @@ export async function listHorizonScans(
   }
 }
 
+export async function getHorizonScan(
+  db: Db,
+  args: { userId: string; scanId: string },
+): Promise<ServiceResult<HorizonScan>> {
+  try {
+    const access = await loadScanAccess(db, args.userId, args.scanId);
+    return access
+      ? ok(serialize(access, args.userId))
+      : failure("not_found", "Scan not found.");
+  } catch (error) {
+    return internalFailure(error);
+  }
+}
+
 export async function createHorizonScan(
   db: Db,
   args: { userId: string; body: unknown },

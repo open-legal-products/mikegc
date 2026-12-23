@@ -3,6 +3,7 @@ export { proposeHorizonScan } from "./horizon.proposal";
 export {
   createHorizonScan,
   deleteHorizonScan,
+  getHorizonScan,
   listHorizonScans,
   runHorizonScanNow,
   updateHorizonScan,
@@ -11,7 +12,13 @@ export {
   getHorizonUpdate,
   listHorizonUpdates,
   setHorizonUpdateState,
+  setHorizonUpdateStates,
 } from "./horizon.updates";
+export {
+  listHorizonUpdatePeople,
+  shareHorizonUpdate,
+  unshareHorizonUpdate,
+} from "./horizon.sharing";
 export {
   handleHorizonScan,
   markHorizonScanFailed,

@@ -1398,7 +1398,8 @@ export type HorizonKind =
   | "case"
   | "other";
 export type HorizonView = "inbox" | "saved" | "dismissed";
-export type HorizonSort = "relevance" | "newest";
+/** Last found first, most relevant first, or last published first. */
+export type HorizonSort = "found" | "relevance" | "newest";
 export type HorizonSource = { name: string; url: string };
 
 /** Why a scan's last run found less than it should have; null when it went well. */
@@ -1457,7 +1458,12 @@ export interface HorizonScan extends HorizonScanInput {
 
 export interface HorizonUpdate {
   id: string;
-  scan_id: string;
+  /** Null when only the update was shared with the caller, who can't see its scan. */
+  scan_id: string | null;
+  /** The workspace it is in; null for Personal. */
+  org_id: string | null;
+  /** Who shared it, by name, when the caller has it from them alone. */
+  shared_by: string | null;
   url: string;
   source_name: string;
   title: string;
@@ -1481,6 +1487,24 @@ export interface HorizonUpdate {
   read_at: string | null;
   saved_at: string | null;
   dismissed_at: string | null;
+}
+
+type HorizonPerson = {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  profile_photo: string | null;
+};
+/** Who a private scan's update is open to: its creator, and those it is shared with. */
+export interface HorizonUpdatePeople {
+  owner: (HorizonPerson & { role: "owner" }) | null;
+  members: (HorizonPerson & { email: string; role: "viewer" })[];
+}
+
+/** What marking several updates changed: the ones it reached, and how. */
+export interface HorizonMarked {
+  ids: string[];
+  state: Partial<Pick<HorizonUpdate, "read_at" | "saved_at" | "dismissed_at">>;
 }
 
 export interface HorizonFeedPage {
