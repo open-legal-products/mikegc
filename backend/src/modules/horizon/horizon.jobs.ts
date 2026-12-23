@@ -20,26 +20,32 @@ async function patchScan(db: Db, scanId: string, patch: Partial<ScanRow>) {
 }
 
 /**
- * Queue a scan's next run and move its schedule on. Claims the schedule it was
- * read with, so that two sweeps, or a sweep and "Run now", queue it once; the
- * job's own key covers the rest. Returns the scan as it now stands.
+ * Queue a scan's next run and move its schedule on. Claims an idle scan on the
+ * schedule it was read with, so that two sweeps, or a sweep and "Run now",
+ * queue it once and no run starts beside another. Returns the scan as it now
+ * stands.
  */
 export async function queueHorizonRun(db: Db, scan: ScanRow): Promise<ScanRow> {
   const { data, error } = await db
     .from("horizon_scans")
     .update({
       next_run_at: new Date(Date.now() + FREQUENCY_MS[scan.frequency]).toISOString(),
-      ...(scan.run_state === "idle" ? { run_state: "queued" } : {}),
+      run_state: "queued",
       updated_at: now(),
     })
     .eq("id", scan.id)
     .eq("status", "active")
+    .eq("run_state", "idle")
     .eq("next_run_at", scan.next_run_at)
     .select("*")
     .maybeSingle();
   if (error) throw dbFailure(error, "horizon.run.claim");
-  // Somebody else queued it first.
-  if (!data) return { ...scan, run_state: scan.run_state === "idle" ? "queued" : scan.run_state };
+  if (!data) {
+    // It is under way already, or somebody else queued it first.
+    const current = await db.from("horizon_scans").select("*").eq("id", scan.id).maybeSingle();
+    if (current.error) throw dbFailure(current.error, "horizon.run.read");
+    return (current.data as ScanRow | null) ?? scan;
+  }
   try {
     await dispatchDbJob(db, {
       kind: "horizon.scan",
@@ -70,6 +76,8 @@ export async function queueDueHorizonScans(db: Db): Promise<number> {
     .from("horizon_scans")
     .select("*")
     .eq("status", "active")
+    // One still running is taken up once it is done.
+    .eq("run_state", "idle")
     .lte("next_run_at", now())
     .order("next_run_at", { ascending: true })
     .limit(DUE_PER_SWEEP);

@@ -41,11 +41,13 @@ function isoDate(raw: string | null | undefined): string | null {
     return Number.isNaN(time) ? null : new Date(time).toISOString().slice(0, 10);
 }
 
-async function feedEntries(xml: string, base: string): Promise<ListedPage[]> {
+/** A feed's entries; null when it has some and none can be read, or is cut short. */
+async function feedEntries(xml: string, base: string): Promise<ListedPage[] | null> {
     const { DOMParser, parseHTML } = await import("linkedom");
     const document = new DOMParser().parseFromString(xml, "text/xml");
     const pages: ListedPage[] = [];
-    for (const entry of document.querySelectorAll("item, entry")) {
+    const entries = document.querySelectorAll("item, entry");
+    for (const entry of entries) {
         const child = (...names: string[]) => {
             for (const name of names) {
                 for (const node of entry.children) {
@@ -81,14 +83,18 @@ async function feedEntries(xml: string, base: string): Promise<ListedPage[]> {
             ),
         });
     }
-    return pages;
+    if (pages.length) return pages;
+    // A regulator with nothing to say today still has a working feed.
+    return entries.length === 0 && WHOLE_FEED.test(xml) ? [] : null;
 }
 
 async function linkedPages(html: string, base: string): Promise<ListedPage[]> {
     const { parseHTML } = await import("linkedom");
     const { document } = parseHTML(html);
-    for (const chrome of document.querySelectorAll("nav, header, footer, script, style")) {
-        chrome.remove();
+    for (const chrome of document.querySelectorAll("nav, script, style")) chrome.remove();
+    // The site's own; one inside an article or a listing holds its headline.
+    for (const chrome of document.querySelectorAll("header, footer")) {
+        if (!chrome.closest("main, article, section, li")) chrome.remove();
     }
     const host = new URL(base).hostname;
     const pages: ListedPage[] = [];
@@ -102,6 +108,9 @@ async function linkedPages(html: string, base: string): Promise<ListedPage[]> {
     }
     return pages;
 }
+
+/** A feed from its root element to that element's end. */
+const WHOLE_FEED = /<(rss|feed|rdf:RDF)\b[^>]*(?:\/>|>[\s\S]*<\/\1\s*>)\s*(?:<!--[\s\S]*-->\s*)?$/;
 
 const looksLikeFeed = (contentType: string, text: string) =>
     (/(?:rss|atom|xml)/.test(contentType) &&
@@ -127,8 +136,11 @@ export async function readSourceListing(
         )?.[1] ?? null;
     const text = decodeText(body, charset ?? xmlCharset() ?? metaCharset(body));
     let pages: ListedPage[];
-    if (looksLikeFeed(contentType, text)) pages = await feedEntries(text, finalUrl);
-    else if (contentType === "text/html" || contentType === "application/xhtml+xml")
+    if (looksLikeFeed(contentType, text)) {
+        const entries = await feedEntries(text, finalUrl);
+        if (entries?.length === 0) return [];
+        pages = entries ?? [];
+    } else if (contentType === "text/html" || contentType === "application/xhtml+xml")
         pages = await linkedPages(text, finalUrl);
     else
         throw new WebPageUnreadableError(

@@ -41,27 +41,35 @@ function saved({ error }: { error: { code?: string } | null }, operation: string
   if (error) throw dbFailure(error, operation);
 }
 
-async function unseen(db: Db, scanId: string, candidates: Candidate[]): Promise<Candidate[]> {
+async function unseen(db: Db, scan: ScanRow, candidates: Candidate[]): Promise<Candidate[]> {
   const keys = candidates.map((candidate) => candidate.key);
-  const known = await Promise.all(
-    // Both: changing what a scan watches for clears the pages it has judged,
-    // but what it already reported stays reported.
-    (["horizon_seen_pages", "horizon_updates"] as const).map((table) =>
-      selectInBatches<{ url_key: string }>("Reading a scan's known pages", keys, (batch) =>
-        db.from(table).select("url_key").eq("scan_id", scanId).in("url_key", batch),
-      ),
-    ),
-  );
+  const read = (table: string, more: Record<string, number> = {}) =>
+    selectInBatches<{ url_key: string }>("Reading a scan's known pages", keys, (batch) => {
+      let query = db.from(table).select("url_key").eq("scan_id", scan.id).in("url_key", batch);
+      for (const [column, value] of Object.entries(more)) query = query.eq(column, value);
+      return query;
+    });
+  // Both: changing what a scan watches for re-opens the pages it has judged,
+  // but what it already reported stays reported.
+  const known = await Promise.all([
+    read("horizon_seen_pages", { criteria_revision: scan.criteria_revision }),
+    read("horizon_updates"),
+  ]);
   const seen = new Set(known.flat().map((row) => row.url_key));
   return candidates.filter((candidate) => !seen.has(candidate.key));
 }
 
-async function markSeen(db: Db, scanId: string, pages: Candidate[]) {
+/** Under the criteria this run was judging by, which may have changed since. */
+async function markSeen(db: Db, scan: ScanRow, pages: Candidate[]) {
   if (!pages.length) return;
   saved(
     await db.from("horizon_seen_pages").upsert(
-      pages.map(({ key }) => ({ scan_id: scanId, url_key: key })),
-      { onConflict: "scan_id,url_key", ignoreDuplicates: true },
+      pages.map(({ key }) => ({
+        scan_id: scan.id,
+        criteria_revision: scan.criteria_revision,
+        url_key: key,
+      })),
+      { onConflict: "scan_id,criteria_revision,url_key", ignoreDuplicates: true },
     ),
     "horizon.seen.write",
   );
@@ -121,7 +129,7 @@ async function assessAndSave(
       ),
       "horizon.update.write",
     );
-  await markSeen(db, scan.id, [candidate]);
+  await markSeen(db, scan, [candidate]);
   return isNews;
 }
 
@@ -143,7 +151,7 @@ export async function runHorizonScan(db: Db, scan: ScanRow): Promise<RunOutcome>
     )
       return { error: "nothing_readable", lastRun };
 
-    const candidates = (await unseen(db, scan.id, found.candidates)).slice(0, MAX_TRIAGED);
+    const candidates = (await unseen(db, scan, found.candidates)).slice(0, MAX_TRIAGED);
     lastRun.checked = candidates.length;
     if (!candidates.length) return { error: null, lastRun };
 
@@ -161,7 +169,7 @@ export async function runHorizonScan(db: Db, scan: ScanRow): Promise<RunOutcome>
     });
     // Chosen pages beyond this run's share stay unseen, for the next run.
     const kept = new Set(chosen);
-    await markSeen(db, scan.id, candidates.filter((candidate) => !kept.has(candidate)));
+    await markSeen(db, scan, candidates.filter((candidate) => !kept.has(candidate)));
 
     // The first failure stops the rest: a refused key would be refused again.
     const stop = new AbortController();

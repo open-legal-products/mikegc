@@ -8,9 +8,10 @@ export function useRowSelection<T extends { id: string }>(
   listKey: string,
 ) {
   const [selection, setSelection] = useState({ key: listKey, ids: new Set<string>() });
-  // Only rows on screen can be selected: one that leaves drops out, so it is
-  // not selected again if it comes back.
-  if (selection.key === listKey && rows && selection.ids.size > 0) {
+  // Only rows on screen can be selected: one that leaves drops out, and so does
+  // a whole list, so neither is selected again if it comes back.
+  if (selection.key !== listKey) setSelection({ key: listKey, ids: new Set() });
+  else if (rows && selection.ids.size > 0) {
     const shown = new Set(rows.filter((row) => selection.ids.has(row.id)).map((row) => row.id));
     if (shown.size !== selection.ids.size) setSelection({ key: listKey, ids: shown });
   }

@@ -113,6 +113,25 @@ describe("ChatInput intake request", () => {
         expect(screen.getByRole("combobox")).toHaveValue("Check the term");
     });
 
+    it("says whether a suggestion was taken", async () => {
+        const user = userEvent.setup();
+        const { ref } = renderInput();
+        const suggest = (prompt: string) => {
+            let taken: boolean | undefined;
+            act(() => {
+                taken = ref.current?.suggest(prompt);
+            });
+            return taken;
+        };
+
+        await user.type(screen.getByRole("combobox"), "Check the term");
+        expect(suggest("Draft an alert.")).toBe(false);
+        expect(screen.getByRole("combobox")).toHaveValue("Check the term");
+        await user.clear(screen.getByRole("combobox"));
+        expect(suggest("Draft an alert.")).toBe(true);
+        expect(screen.getByRole("combobox")).toHaveValue("Draft an alert.");
+    });
+
     it("sends without the request once its pill is removed", async () => {
         const user = userEvent.setup();
         const { onSubmit, ref } = renderInput();

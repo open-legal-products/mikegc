@@ -43,11 +43,12 @@ updates read, and run, pause, resume or delete the scans the person manages.
 2. Pages the scan has judged before, or dated more than 30 days ago, are left
    out. The model picks those worth reading from their titles.
 3. Each chosen page is read and judged in its own model call. A page that isn't
-   relevant is recorded as seen and not shown.
+   relevant is recorded as seen and not shown. Changing what a scan watches for
+   has those pages judged again; updates already reported stay.
 
 An update's link is always the address that was read, never one the model wrote.
 A quotation is kept only if it is on the page, and a key date only with words
-from the page that give it. If the page couldn't be read, the update says that it
+from the page that give that day, month and year. If the page couldn't be read, the update says that it
 rests on the headline or listing alone. Page text is passed to the model as data,
 not as instructions.
 
@@ -91,9 +92,9 @@ the organization.
 
 Runs go through the job queue (`horizon.scan`). The worker's maintenance sweep
 queues scans that are due every ten minutes, and frees runs whose worker
-stopped. The database needs `20261222_01_horizon_scanning.sql`
-and `20261223_01_horizon_feed_search.sql`. There are no new
-environment variables. The worker needs outbound HTTPS access to the sources.
+stopped. The database needs `20261222_01_horizon_scanning.sql`,
+`20261223_01_horizon_feed_search.sql` and `20261223_02_horizon_scan_rules.sql`.
+There are no new environment variables. The worker needs outbound HTTPS access to the sources.
 
 ## Limits
 
@@ -112,6 +113,7 @@ npm test --prefix backend -- src/modules/horizon src/lib/webSearch
 npm test --prefix frontend -- src/app/components/horizon src/app/lib/assistantHorizonLink.test.ts
 ```
 
-`horizon.postgres.test.ts` checks the feed query in real PostgreSQL. It is
+`horizon.postgres.test.ts` checks the feed query, and the rules the database
+keeps when requests arrive together, in real PostgreSQL. It is
 skipped unless `MIKE_TEST_POSTGRES_CONTAINER` names a running container, and runs
 in the schema drift workflow.

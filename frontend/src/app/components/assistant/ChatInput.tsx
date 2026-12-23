@@ -105,8 +105,11 @@ export interface ChatInputHandle {
      * prompt when the draft is empty; nothing is sent until the user sends it.
      */
     startIntake: (intake: { id: string; title: string }, prompt?: string) => void;
-    /** Suggests a message when the draft is empty; the user sends it. */
-    suggest: (prompt: string) => void;
+    /**
+     * Suggests a message when the draft is empty; the user sends it. Returns
+     * whether it did.
+     */
+    suggest: (prompt: string) => boolean;
 }
 
 interface Props {
@@ -526,7 +529,9 @@ function ChatInputForChatImpl(
     );
 
     /** A draft already typed stays; the suggestion fills an empty one. */
-    function suggest(prompt: string | undefined) {
+    function suggest(prompt: string | undefined): boolean {
+        // The field itself, since typing can be ahead of the last render.
+        const empty = !(textareaRef.current?.value ?? value).trim();
         if (prompt !== undefined)
             setValue((current) => (current.trim() ? current : prompt));
         requestAnimationFrame(() => {
@@ -541,6 +546,7 @@ function ChatInputForChatImpl(
                 textarea.value.length,
             );
         });
+        return empty;
     }
 
     useImperativeHandle(ref, () => ({

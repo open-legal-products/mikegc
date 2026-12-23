@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import type { HorizonScan, HorizonUpdate, HorizonView } from "@mike/contracts";
+import type { HorizonScan, HorizonSharedTerms, HorizonUpdate, HorizonView } from "@mike/contracts";
 import { PillButtonUI } from "@mike/ui";
 import { HorizonSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { PageHeader } from "@/app/components/shared/PageHeader";
@@ -73,10 +73,21 @@ function Horizon({ workspace }: { workspace: string }) {
   const [search, setSearch] = useState(() => params.get("q") ?? "");
   const query = useDebouncedValue(search, SEARCH_DELAY_MS).trim();
   useEffect(() => rememberInAddress({ q: query }), [query]);
+  // Back and Forward bring back the search the address had. Only they are
+  // followed: the page's own writes to it lag behind the typing.
+  useEffect(() => {
+    const restore = () =>
+      setSearch(new URLSearchParams(window.location.search).get("q") ?? "");
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, []);
   const [scans, setScans] = useState<HorizonScan[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Counts reads of the scans, so the feed can follow a run's progress. */
   const [revision, setRevision] = useState(0);
+  /** Counts reads that have been answered, whether or not they worked. */
+  const [looks, setLooks] = useState(0);
+  const [sharedTerms, setSharedTerms] = useState<HorizonSharedTerms | null>(null);
   /** The scan being edited, "new" for one being set up, or null. */
   const [editing, setEditing] = useState<HorizonScan | "new" | null>(null);
 
@@ -90,10 +101,12 @@ function Horizon({ workspace }: { workspace: string }) {
           setScans(next);
           setError(null);
           setRevision((n) => n + 1);
+          setLooks((n) => n + 1);
         },
         (e) => {
           if (signal?.aborted) return;
           setError(userFacingApiError(e, "The scans couldn't be loaded. Try again."));
+          setLooks((n) => n + 1);
         },
       ),
     [workspace],
@@ -104,8 +117,8 @@ function Horizon({ workspace }: { workspace: string }) {
     return () => controller.abort();
   }, [load]);
 
-  // While a run is under way, its updates arrive one by one. `revision` and
-  // `error` restart the wait after each look, whether or not it worked.
+  // While a run is under way, its updates arrive one by one. `looks`
+  // restarts the wait after each read, whether or not it worked.
   const running = !!scans?.some(isRunning);
   useEffect(() => {
     if (!running) return;
@@ -115,7 +128,7 @@ function Horizon({ workspace }: { workspace: string }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [running, revision, error, load]);
+  }, [running, looks, load]);
 
   /** Show a scan as the server returned it, without waiting for a reload. */
   const changed = (scan: HorizonScan) =>
@@ -129,7 +142,7 @@ function Horizon({ workspace }: { workspace: string }) {
     setRevision((n) => n + 1);
   };
 
-  const { filters, change } = useHorizonFilters(scans);
+  const { filters, change, jurisdictions, topics } = useHorizonFilters(scans, sharedTerms);
   const view = tab === "scans" ? null : VIEWS[tab];
   const feed = useHorizonFeed(
     workspace,
@@ -143,11 +156,12 @@ function Horizon({ workspace }: { workspace: string }) {
       search: query || undefined,
     },
     revision,
+    setSharedTerms,
   );
   const updateSelection = useRowSelection(feed.rows, feed.key);
   // What an action couldn't change stays selected, to be found and retried.
   const mark = (updates: HorizonUpdate[], state: UpdateMark) =>
-    void feed.mark(updates, state).then(updateSelection.keep);
+    void feed.mark(updates, state, updateSelection.keep);
 
   const sharedScan = sharing && scans?.find((scan) => scan.id === sharing.scan_id);
   // Someone without a scan may still have updates shared with them.
@@ -260,6 +274,8 @@ function Horizon({ workspace }: { workspace: string }) {
           scans={scans}
           feed={feed}
           filters={filters}
+          jurisdictions={jurisdictions}
+          topics={topics}
           onFilter={change}
           selection={updateSelection}
           onMark={mark}

@@ -9,7 +9,11 @@ import { getUserModelSettings, type UserModelSettings } from "../user/user.servi
 export type ScanRow = Omit<
   HorizonScan,
   "is_creator" | "can_manage"
-> & { user_id: string };
+> & {
+  user_id: string;
+  /** Goes up, in the database, with each change to what the scan watches for. */
+  criteria_revision: number;
+};
 
 /**
  * Time between a scan's runs. Due scans are collected by a sweep every ten

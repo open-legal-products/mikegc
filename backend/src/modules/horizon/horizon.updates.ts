@@ -6,7 +6,7 @@ import { loadCreatorProfiles, profileAttributionName } from "../../lib/userLooku
 import { PERSONAL_WORKSPACE, type WorkspaceFilter } from "../../lib/workspace";
 import { loadScanAccess, loadVisibleScans } from "./horizon.scans";
 import { dbFailure } from "./horizon.shared";
-import { sharedAmong } from "./horizon.sharing";
+import { loadSharedTerms, sharedAmong } from "./horizon.sharing";
 
 const PAGE_SIZE = 50;
 
@@ -54,9 +54,12 @@ export async function listHorizonUpdates(
       .map((scan) => scan.row.id)
       .filter((id) => !query.scan || id === query.scan);
     const shared = !query.scan || query.scan === "shared";
-    if (!scanIds.length && !shared) return ok({ updates: [], next_offset: null });
     const orgId =
       args.workspace && args.workspace !== PERSONAL_WORKSPACE ? args.workspace : null;
+    const sharedTerms =
+      query.offset === 0 ? await loadSharedTerms(db, args.userId, orgId) : null;
+    if (!scanIds.length && !shared)
+      return ok({ updates: [], next_offset: null, shared_terms: sharedTerms });
     const { data, error } = await db.rpc("horizon_feed", {
       p_user_id: args.userId,
       p_scan_ids: scanIds,
@@ -78,6 +81,7 @@ export async function listHorizonUpdates(
     return ok({
       updates: await nameSharers(db, rows.slice(0, PAGE_SIZE), orgId),
       next_offset: rows.length > PAGE_SIZE ? query.offset + PAGE_SIZE : null,
+      shared_terms: sharedTerms,
     });
   } catch (error) {
     return internalFailure(error);
@@ -170,14 +174,17 @@ export async function setHorizonUpdateState(
   const found = await getHorizonUpdate(db, args);
   if (!found.ok) return found;
   const patch = statePatch(parsed.data);
-  const { error } = await db
+  // As stored: another mark may have been made since the update was read.
+  const { data, error } = await db
     .from("horizon_update_states")
     .upsert(
       { update_id: args.updateId, user_id: args.userId, ...patch },
       { onConflict: "update_id,user_id" },
-    );
+    )
+    .select("read_at, saved_at, dismissed_at")
+    .single();
   if (error) return internalFailure(dbFailure(error, "horizon.state.write"));
-  return ok({ ...found.data, ...patch });
+  return ok({ ...found.data, ...(data as StateRow) });
 }
 
 const idsBody = z.object({ ids: z.array(z.uuid()).min(1).max(100) });

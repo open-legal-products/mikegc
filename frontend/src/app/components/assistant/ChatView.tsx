@@ -95,7 +95,11 @@ import {
 import { can, roleFrom } from "@/app/lib/permissions";
 import { AssistantChatHistoryMenu } from "./AssistantChatHistoryMenu";
 import { cn } from "@/app/lib/utils";
-import { notifyError, userFacingApiError } from "@/app/lib/userFacingError";
+import {
+    notifyError,
+    notifyPartialFailure,
+    userFacingApiError,
+} from "@/app/lib/userFacingError";
 import { getHorizonUpdate, getIntakeRequest, getPlaybook } from "@/app/lib/mikeApi";
 import {
     LINKED_HORIZON_DRAFT_PARAM,
@@ -1053,7 +1057,18 @@ export function AssistantChatColumn({
             `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
         );
         getHorizonUpdate(updateId).then(
-            (update) => input.suggest(horizonDraftPrompt(update, draft)),
+            (update) => {
+                const prompt = horizonDraftPrompt(update, draft);
+                const suggest = () => {
+                    if (chatInputRef.current?.suggest(prompt) !== false) return;
+                    // Something was typed while the update loaded.
+                    notifyPartialFailure(
+                        "The draft request wasn't added, to keep what you typed. Send or clear your message, then try again.",
+                        { action: "add the draft request", onRetry: suggest },
+                    );
+                };
+                suggest();
+            },
             (error) => notifyError(error, { action: "open the update" }),
         );
     }, [paneId, canWrite, chatLoading]);

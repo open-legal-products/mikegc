@@ -309,4 +309,36 @@ describe("exports enforce current read access", () => {
         const scopeFailure = makeExportDb(tables, { organizations: { message: "unavailable" } });
         await expect(buildUserChatsExport(scopeFailure.db, userId, email, "current-org")).rejects.toThrow("Failed to read the organization's kind");
     });
+
+    it("includes a member's marks on colleagues' updates they can still open", async () => {
+        const scan = (id: string, fields: Row): Row => ({ id, user_id: "colleague", org_id: "current-org", visibility: "organization", ...fields });
+        const scans = [
+            scan("own", { user_id: userId, visibility: "private" }),
+            scan("public", {}),
+            scan("private", { visibility: "private" }),
+            scan("departed", { org_id: "old-org" }),
+            scan("personal", { org_id: null, visibility: "private" }),
+        ];
+        const { db } = makeExportDb({
+            ...fixtures(),
+            horizon_scans: scans,
+            horizon_updates: [...scans.map(({ id }) => ({ id: `of-${id}`, scan_id: id })), { id: "sent", scan_id: "private" }],
+            horizon_update_shares: [
+                { update_id: "sent", user_id: userId, org_id: "current-org" },
+                { update_id: "of-personal", user_id: userId, org_id: null },
+                { update_id: "of-private", user_id: "somebody-else", org_id: "current-org" },
+            ],
+            horizon_update_states: [
+                ...["of-own", "of-public", "of-private", "of-departed", "of-personal", "sent"].map((id) => ({ update_id: id, user_id: userId })),
+                { update_id: "of-public", user_id: "colleague" },
+            ],
+        });
+        const marked = async (orgId: string | null) => {
+            const exported = await buildUserAccountExport(db, userId, email, orgId);
+            expect(ids(exported.horizon_scans)).toEqual(orgId ? ["own"] : []);
+            return exported.horizon_update_states.map((mark) => mark.update_id);
+        };
+        expect(await marked("current-org")).toEqual(["of-own", "of-public", "sent"]);
+        expect(await marked(null)).toEqual(["of-personal"]);
+    });
 });

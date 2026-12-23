@@ -31,7 +31,13 @@ vi.mock("../../../lib/observability/sentry", async (original) => ({
   reportError: mocks.reportError,
 }));
 
-import { handleHorizonScan, markHorizonScanFailed, queueDueHorizonScans } from "../horizon.jobs";
+import {
+  handleHorizonScan,
+  markHorizonScanFailed,
+  queueDueHorizonScans,
+  queueHorizonRun,
+} from "../horizon.jobs";
+import type { ScanRow } from "../horizon.shared";
 
 const SCAN = "00000000-0000-4000-8000-000000000001";
 const OWNER = "00000000-0000-4000-8000-000000000002";
@@ -58,6 +64,7 @@ const scanRow = (fields: Record<string, unknown> = {}) => ({
   last_error: null,
   last_run: null,
   updated_at: new Date().toISOString(),
+  criteria_revision: 1,
   ...fields,
 });
 const listed = (n: number, fields: Record<string, unknown> = {}) => ({
@@ -99,7 +106,7 @@ beforeEach(() => {
 describe("a horizon scan's run", () => {
   it("saves what the chosen pages say, under their own addresses, and does not judge them twice", async () => {
     mocks.readSourceListing.mockResolvedValue([listed(1), listed(2), listed(3)]);
-    model([2, 99], () => JSON.stringify({ ...JSON.parse(relevant), url: "https://evil.example" }));
+    model([2, 2], () => JSON.stringify({ ...JSON.parse(relevant), url: "https://evil.example" }));
 
     await handleHorizonScan(memory.db, job);
 
@@ -189,11 +196,17 @@ describe("a horizon scan's run", () => {
   it("keeps what it saved when the provider fails, and retries the rest", async () => {
     mocks.readSourceListing.mockResolvedValue([listed(1), listed(2)]);
     let failed = false;
-    model([1, 2], (user) => {
+    const assess = (user: string) => {
       if (!user.includes("Item 2") || failed) return relevant;
       failed = true;
       throw new Error("socket hang up");
-    });
+    };
+    // Keeps every page it is shown, which on the retry is only what is left.
+    mocks.completeText.mockImplementation(async (args: { systemPrompt: string; user: string }) =>
+      isTriage(args)
+        ? JSON.stringify({ keep: (args.user.match(/^\d+\. Item/gm) ?? []).map((_, n) => n + 1) })
+        : assess(args.user),
+    );
 
     await expect(handleHorizonScan(memory.db, job)).rejects.toThrow("socket hang up");
     const urls = () => memory.rows("horizon_updates").map((row) => row.url).sort();
@@ -201,6 +214,36 @@ describe("a horizon scan's run", () => {
 
     await handleHorizonScan(memory.db, job);
     expect(urls()).toEqual(["https://ico.example/news/1", "https://ico.example/news/2"]);
+  });
+
+  it.each([[[2]], [[0]], [["1"]], [[1, 1.5]], [[null]]])(
+    "takes a triage naming %j, of one page, for unreadable and judges the page again",
+    async (keep) => {
+      mocks.readSourceListing.mockResolvedValue([listed(1)]);
+      model(keep as number[]);
+      await expect(handleHorizonScan(memory.db, job)).rejects.toThrow("triage could not be read");
+      expect(memory.rows("horizon_seen_pages")).toEqual([]);
+      model([1]);
+      await handleHorizonScan(memory.db, job);
+      expect(memory.rows("horizon_updates")).toHaveLength(1);
+    },
+  );
+
+  it("doesn't let a run hide pages from criteria changed while it ran", async () => {
+    mocks.readSourceListing.mockResolvedValue([listed(1), listed(2)]);
+    mocks.completeText.mockImplementation(async (args: { systemPrompt: string }) => {
+      if (!isTriage(args)) return JSON.stringify({ relevant: false });
+      // As the database does with the change.
+      scan().criteria_revision = 2;
+      memory.tables.horizon_seen_pages = [];
+      return JSON.stringify({ keep: [1] });
+    });
+    await handleHorizonScan(memory.db, job);
+    model([1, 2]);
+    await handleHorizonScan(memory.db, job);
+    expect(scan().last_run).toMatchObject({ checked: 2, added: 2 });
+    await handleHorizonScan(memory.db, job);
+    expect(scan().last_run).toMatchObject({ checked: 0 });
   });
 
   it("tells a refused model account apart, without a retry", async () => {
@@ -258,6 +301,17 @@ describe("the sweep for due scans", () => {
     });
     expect(scan().run_state).toBe("queued");
     expect(Date.parse(scan().next_run_at as string)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+  });
+
+  it("starts no second run beside one under way", async () => {
+    seed({ run_state: "running" });
+    expect(await queueDueHorizonScans(memory.db)).toBe(0);
+    // As "Run now" finds it, having read it a moment too early.
+    const early = { ...scan(), run_state: "idle" } as unknown as ScanRow;
+    expect(await queueHorizonRun(memory.db, early)).toMatchObject({ run_state: "running" });
+    expect(mocks.enqueueDbJob).not.toHaveBeenCalled();
+    scan().run_state = "idle";
+    expect(await queueDueHorizonScans(memory.db)).toBe(1);
   });
 
   it("leaves a scan due when its job can't be queued", async () => {

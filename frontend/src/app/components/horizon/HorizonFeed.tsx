@@ -47,8 +47,7 @@ const SORT_OPTIONS = [
   { value: "newest" as const, label: "Last published first" },
 ];
 
-const options = (values: string[]) =>
-  [...new Set(values)].sort().map((value) => ({ value, label: value }));
+const options = (values: string[]) => values.map((value) => ({ value, label: value }));
 
 /** One view of the feed: what the workspace's scans found, the latest first. */
 export function HorizonFeed({
@@ -57,6 +56,8 @@ export function HorizonFeed({
   scans,
   feed,
   filters,
+  jurisdictions,
+  topics,
   onFilter: change,
   selection,
   onMark,
@@ -68,6 +69,9 @@ export function HorizonFeed({
   scans: HorizonScan[] | null;
   feed: HorizonFeedState;
   filters: HorizonFilters;
+  /** What can be filtered by. */
+  jurisdictions: string[];
+  topics: string[];
   onFilter: (patch: Partial<HorizonFilters>) => void;
   selection: RowSelection<HorizonUpdate>;
   onMark: (updates: HorizonUpdate[], state: UpdateMark) => void;
@@ -138,7 +142,7 @@ export function HorizonFeed({
                   label="Filter by jurisdiction"
                   value={filters.jurisdiction}
                   allLabel="All jurisdictions"
-                  options={options(known.flatMap((scan) => scan.jurisdictions))}
+                  options={options(jurisdictions)}
                   contentClassName="max-h-72 overflow-y-auto"
                   onChange={(jurisdiction) => change({ jurisdiction })}
                 />
@@ -151,7 +155,7 @@ export function HorizonFeed({
                   label="Filter by topic"
                   value={filters.topic}
                   allLabel="All topics"
-                  options={options(known.flatMap((scan) => scan.topics))}
+                  options={options(topics)}
                   contentClassName="max-h-72 overflow-y-auto"
                   onChange={(topic) => change({ topic })}
                 />

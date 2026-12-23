@@ -1,8 +1,9 @@
 // Sharing one update with people who can't see the scan that found it. They can
 // read it and mark it for themselves; they learn nothing of the scan.
 import { z } from "zod";
-import type { HorizonUpdatePeople } from "@mike/contracts";
+import type { HorizonSharedTerms, HorizonUpdatePeople } from "@mike/contracts";
 import { getOrgRoleOrThrow } from "../../lib/access";
+import { selectInBatches, uniqueIds } from "../../lib/batchedQuery";
 import { failure, internalFailure, ok, type ServiceResult } from "../../lib/serviceResult";
 import type { Db } from "../../lib/supabase";
 import { findProfileUserByEmail, loadCreatorProfiles } from "../../lib/userLookup";
@@ -18,15 +19,43 @@ export async function sharedAmong(
   updateIds: string[],
 ): Promise<Set<string>> {
   if (!updateIds.length) return new Set();
-  // A share ends with its person's membership (the table's foreign key), so
-  // one that is there still counts.
   const { data, error } = await db
     .from("horizon_update_shares")
-    .select("update_id")
+    .select("update_id, org_id")
     .eq("user_id", userId)
     .in("update_id", updateIds);
   if (error) throw dbFailure(error, "horizon.shares.read");
-  return new Set(((data ?? []) as { update_id: string }[]).map((row) => row.update_id));
+  const shares = (data ?? []) as { update_id: string; org_id: string | null }[];
+  // Membership is asked for again: a deleted organization keeps its members,
+  // and their shares, until it is purged, but opens to nobody.
+  const open = new Set<string | null>([null]);
+  for (const orgId of new Set(shares.map((share) => share.org_id)))
+    if (orgId && (await getOrgRoleOrThrow(userId, orgId, db))) open.add(orgId);
+  return new Set(shares.filter((share) => open.has(share.org_id)).map((share) => share.update_id));
+}
+
+/**
+ * The jurisdictions and topics of what was shared with the caller in one
+ * workspace, which the caller was found to have access to. The feed can be
+ * filtered by these though their scans can't be seen.
+ */
+export async function loadSharedTerms(
+  db: Db,
+  userId: string,
+  orgId: string | null,
+): Promise<HorizonSharedTerms> {
+  const shares = db.from("horizon_update_shares").select("update_id").eq("user_id", userId);
+  const { data, error } = await (orgId ? shares.eq("org_id", orgId) : shares.is("org_id", null));
+  if (error) throw dbFailure(error, "horizon.shares.read");
+  const updates = await selectInBatches<{ jurisdiction: string | null; topic: string | null }>(
+    "Reading what shared updates are about",
+    ((data ?? []) as { update_id: string }[]).map((share) => share.update_id),
+    (batch) => db.from("horizon_updates").select("jurisdiction, topic").in("id", batch),
+  );
+  return {
+    jurisdictions: uniqueIds(updates.map((update) => update.jurisdiction)),
+    topics: uniqueIds(updates.map((update) => update.topic)),
+  };
 }
 
 /**

@@ -92,7 +92,30 @@ describe("readSourceListing", () => {
         ]);
     });
 
+    it("keeps headlines in the headers of articles, and drops the site's own header and footer", async () => {
+        answer(
+            `<html><body><header><a href="/login">Sign in to your account here</a></header>
+              <div><article><header><a href="/news/rule">New consultation on data protection</a></header></article></div>
+              <footer><a href="/cookies">How this site uses cookies</a></footer></body></html>`,
+            "text/html",
+        );
+        expect((await readSourceListing("https://regulator.example/news")).map((page) => page.url)).toEqual([
+            "https://regulator.example/news/rule",
+        ]);
+    });
+
     it.each([
+        ["RSS", `<?xml version="1.0"?><rss version="2.0"><channel><title>News</title></channel></rss>\n`],
+        ["Atom", `<feed xmlns="http://www.w3.org/2005/Atom"><title>News</title></feed><!-- built today -->`],
+    ])("takes an %s feed with no entries for a source with no news", async (_name, body) => {
+        answer(body, "application/xml");
+        expect(await readSourceListing("https://regulator.example/feed")).toEqual([]);
+    });
+
+    it.each([
+        ["a feed that is cut short", "<rss><channel><title>News</title>", "text/xml"],
+        ["a feed whose entries can't be read", "<rss><channel><item><title>No link</title></item></channel></rss>", "text/xml"],
+        ["XML that isn't a feed", "<sitemap><url>x</url></sitemap>", "text/xml"],
         ["an empty listing", "<html><body><p>Nothing here</p></body></html>", "text/html"],
         ["a file that is neither", "%PDF-1.7", "application/pdf"],
     ])("refuses %s", async (_name, body, contentType) => {

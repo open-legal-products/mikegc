@@ -38,7 +38,8 @@ const { push, renameChat, deleteChat, leaveChat, setCurrentChatId, setNewChatMes
 const addDoc = vi.hoisted(() => vi.fn());
 const attachPlaybook = vi.hoisted(() => vi.fn());
 const startIntake = vi.hoisted(() => vi.fn());
-const suggest = vi.hoisted(() => vi.fn());
+const suggest = vi.hoisted(() => vi.fn((_prompt: string) => true));
+const notifyPartialFailure = vi.hoisted(() => vi.fn());
 
 const activeChat: Chat = {
     id: "chat-1",
@@ -137,6 +138,10 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     getHorizonUpdate: vi.fn(),
     getIntakeRequest: vi.fn(),
     listQuickActions: vi.fn().mockResolvedValue([]),
+}));
+vi.mock("@/app/lib/userFacingError", async (original) => ({
+    ...(await original<typeof import("@/app/lib/userFacingError")>()),
+    notifyPartialFailure,
 }));
 vi.mock("../shared/views/SpreadsheetView", () => ({
     SpreadsheetView: ({
@@ -1138,6 +1143,21 @@ describe("ChatView opened from a horizon update", () => {
         expect(getHorizonUpdate).toHaveBeenCalledTimes(1);
         expect(getHorizonUpdate).toHaveBeenCalledWith("update-1");
         expect(window.location.search).toBe("?side=");
+        expect(notifyPartialFailure).not.toHaveBeenCalled();
+    });
+
+    it("offers the draft again when a message typed meanwhile kept it out", async () => {
+        vi.mocked(getHorizonUpdate).mockResolvedValue({ title: "New code" } as never);
+        suggest.mockReturnValueOnce(false);
+        window.history.replaceState(null, "", "/assistant?horizon=update-1&draft=client_alert");
+        renderView();
+        await waitFor(() => expect(notifyPartialFailure).toHaveBeenCalledTimes(1));
+        const [message, options] = notifyPartialFailure.mock.calls[0];
+        expect(message).toContain("keep what you typed");
+        options.onRetry();
+        expect(suggest).toHaveBeenCalledTimes(2);
+        expect(suggest.mock.calls[1]).toEqual(suggest.mock.calls[0]);
+        expect(notifyPartialFailure).toHaveBeenCalledTimes(1);
     });
 });
 

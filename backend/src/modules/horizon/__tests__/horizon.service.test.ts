@@ -112,7 +112,9 @@ describe("who sees and manages a scan", () => {
     expect(kind(await open("olu", PRIVATE))).toBe("not_found");
     expect(kind(await open("olu", PERSONAL))).toBe("not_found");
     expect(kind(await open("eve", SHARED))).toBe("not_found");
-    expect((await open("ben", SHARED)) as { data: object }).not.toHaveProperty("data.user_id");
+    const seen = await open("ben", SHARED);
+    expect(seen).not.toHaveProperty("data.user_id");
+    expect(seen).not.toHaveProperty("data.criteria_revision");
   });
 
   it("never says whose id or key a scan runs as", async () => {
@@ -170,11 +172,23 @@ describe("who sees and manages a scan", () => {
     const mark = (body: unknown) =>
       setHorizonUpdateState(memory.db, { ...as("ben"), updateId: U_SHARED, body });
     await mark({ saved: true });
-    await mark({ read: true });
+    expect(await mark({ read: true })).toMatchObject({ data: { read_at: expect.any(String), saved_at: expect.any(String) } });
     expect(memory.rows("horizon_update_states")).toEqual([
       expect.objectContaining({ user_id: "ben", saved_at: expect.any(String), read_at: expect.any(String) }),
     ]);
     expect(kind(await mark({}))).toBe("validation");
+  });
+
+  it("answers a mark with one made while it was being saved", async () => {
+    memory.tables.horizon_update_states = [
+      { update_id: U_SHARED, user_id: "ben", read_at: null, saved_at: null, dismissed_at: null },
+    ];
+    memory.intercept = ({ op }) => {
+      if (op === "upsert") memory.rows("horizon_update_states")[0].read_at = "2026-12-23T00:00:00Z";
+    };
+    expect(
+      await setHorizonUpdateState(memory.db, { ...as("ben"), updateId: U_SHARED, body: { saved: true } }),
+    ).toMatchObject({ data: { read_at: "2026-12-23T00:00:00Z", saved_at: expect.any(String) } });
   });
 
   it("marks several at once, leaving out those the caller can't see", async () => {
@@ -236,6 +250,34 @@ describe("sharing one update", () => {
     ).toMatchObject({ data: { members: [] } });
     expect(kind(await open("ben"))).toBe("not_found");
     expect(await mark()).toMatchObject({ data: { ids: [U_SHARED] } });
+  });
+
+  it("ends with the organization, though its rows are kept until it is purged", async () => {
+    await share("ann", "ben@firm.example");
+    await share("ann", "ben@firm.example", U_PERSONAL);
+    for (const member of memory.rows("org_members")) member["organizations.deleted_at"] = "2026-12-23";
+    const mark = await setHorizonUpdateStates(memory.db, {
+      ...as("ben"), body: { ids: [U_PRIVATE, U_PERSONAL], read: true },
+    });
+    expect(mark).toMatchObject({ data: { ids: [U_PERSONAL] } });
+    expect(kind(await open("ben"))).toBe("not_found");
+    expect(kind(await open("ben", U_PERSONAL))).toBe("ok");
+  });
+
+  it("says what shared updates are about, for the feed's filters", async () => {
+    Object.assign(memory.rows("horizon_updates")[0], { jurisdiction: "France", topic: "Cookies" });
+    Object.assign(memory.rows("horizon_updates")[1], { jurisdiction: "Spain", topic: null });
+    await share("ann", "ben@firm.example");
+    await share("ann", "ben@firm.example", U_PERSONAL);
+    const feed = (workspace: string, query = {}) =>
+      listHorizonUpdates(memory.db, { ...as("ben"), workspace, query });
+    expect(await feed(ORG, { topic: "Tax" })).toMatchObject({
+      data: { shared_terms: { jurisdictions: ["France"], topics: ["Cookies"] } },
+    });
+    expect(await feed("personal")).toMatchObject({
+      data: { shared_terms: { jurisdictions: ["Spain"], topics: [] } },
+    });
+    expect(await feed(ORG, { offset: 50 })).toMatchObject({ data: { shared_terms: null } });
   });
 
   it("is for the scan's creator alone", async () => {
@@ -319,13 +361,31 @@ describe("creating and changing a scan", () => {
     expect(kind(await createHorizonScan(memory.db, { ...as("eve"), body: { ...input, org_id: ORG } }))).toBe("not_found");
   });
 
-  it("judges pages again only when what the scan watches for changes", async () => {
-    memory.tables.horizon_seen_pages = [{ scan_id: SHARED, url_key: "k" }];
-    const change = (body: unknown) => updateHorizonScan(memory.db, { ...as("ann"), scanId: SHARED, body });
-    await change({ name: "Renamed", topics: input.topics });
-    expect(memory.rows("horizon_seen_pages")).toHaveLength(1);
-    await change({ topics: ["Cookies"] });
-    expect(memory.rows("horizon_seen_pages")).toHaveLength(0);
+  // The database keeps these rules (horizon.postgres.test.ts); here, what a
+  // person is told when it does.
+  it("explains a change that would leave nothing to watch after someone else's", async () => {
+    memory.intercept = ({ op }) =>
+      op === "update" && {
+        code: "23514",
+        message: 'violates check constraint "horizon_scans_watches_something"',
+      };
+    const result = await updateHorizonScan(memory.db, { ...as("ann"), scanId: SHARED, body: { sources: [] } });
+    expect(result).toMatchObject({ kind: "validation", detail: expect.stringContaining("at least one source") });
+  });
+
+  it("explains the limit on scans", async () => {
+    memory.intercept = ({ op }) => op === "insert" && { code: "P0001", message: "horizon_scan_limit" };
+    const result = await createHorizonScan(memory.db, { ...as("ann"), body: input });
+    expect(result).toMatchObject({ kind: "conflict", detail: expect.stringContaining("up to 25 scans") });
+  });
+
+  it("keeps a new scan, due, when its first run can't be queued", async () => {
+    mocks.enqueueDbJob.mockRejectedValue(new Error("down"));
+    const result = await createHorizonScan(memory.db, { ...as("ann"), body: input });
+    expect(result).toMatchObject({ ok: true, data: { name: input.name } });
+    const saved = memory.rows("horizon_scans").at(-1)!;
+    expect(saved.run_state).toBe("idle");
+    expect(Date.parse(saved.next_run_at as string)).toBeLessThanOrEqual(Date.now());
   });
 
   it("ignores fields a caller may not set", async () => {

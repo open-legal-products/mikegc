@@ -39,6 +39,7 @@ import {
 import { HORIZON_PATH, horizonScanHref } from "./horizonRoutes";
 import { HorizonShareModal } from "./HorizonShareModal";
 import { HorizonSourcePill } from "./HorizonSourcePill";
+import { createRequestQueue } from "./requestQueue";
 import { useHorizonItem } from "./useHorizonItem";
 
 /** One development on a page of its own: what happened, why it matters, and the source. */
@@ -66,10 +67,14 @@ function UpdatePage({ updateId }: { updateId: string }) {
   useItemWorkspace(update?.id, update?.org_id);
   const [sharing, setSharing] = useState(false);
 
-  /** Change one mark, leaving any other changed meanwhile as it is. */
+  /**
+   * Change one mark, leaving any other changed meanwhile as it is. In turn, so
+   * that the last one asked for is the one that lasts.
+   */
+  const [marks] = useState(createRequestQueue);
   const mark = useCallback(
     async (state: UpdateMark) => {
-      const next = await markHorizonUpdate(updateId, state);
+      const next = await marks.run(() => markHorizonUpdate(updateId, state));
       setItem(
         (current) =>
           current && {
@@ -83,7 +88,7 @@ function UpdatePage({ updateId }: { updateId: string }) {
           },
       );
     },
-    [updateId, setItem],
+    [marks, updateId, setItem],
   );
   const change = (state: UpdateMark) =>
     void mark(state).catch((error) => notifyError(error, { action: markAction(state) }));

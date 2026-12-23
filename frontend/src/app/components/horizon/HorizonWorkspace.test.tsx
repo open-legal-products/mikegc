@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HorizonScan, HorizonUpdate } from "@mike/contracts";
@@ -8,7 +8,7 @@ import { HorizonUpdatePage } from "./HorizonUpdatePage";
 import { HorizonWorkspace } from "./HorizonWorkspace";
 import { HorizonSourcePill, siteIcon } from "./HorizonSourcePill";
 import { sourceAddress } from "./HorizonSourcesField";
-import { runProblem } from "./horizonLabels";
+import { RUNNING_POLL_MS, runProblem } from "./horizonLabels";
 
 const api = vi.hoisted(() => ({
   listHorizonScans: vi.fn(),
@@ -263,6 +263,13 @@ describe("Horizon feed", () => {
       expect.stringContaining("1 of 2 updates"),
       expect.anything(),
     );
+    // A retry that works leaves nothing selected.
+    api.markHorizonUpdates.mockResolvedValue({ ids: ["u1"], state: marks({ read: true }) });
+    act(() => notifyPartialFailure.mock.calls[0][1].onRetry());
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: "Select Two" })).not.toBeChecked(),
+    );
+    expect(api.markHorizonUpdates).toHaveBeenLastCalledWith(["u1"], { read: true });
   });
 
   it("reads on when every update loaded is dismissed and there are more", async () => {
@@ -277,6 +284,140 @@ describe("Horizon feed", () => {
     await user.click(await screen.findByRole("button", { name: /^Actions for/ }));
     await user.click(await screen.findByRole("menuitem", { name: "Dismiss" }));
     expect(await screen.findByText("Next one")).toBeInTheDocument();
+  });
+
+  /** An answer to give later. */
+  const later = <T,>() => {
+    let give!: (value: T) => void;
+    let refuse!: (cause: Error) => void;
+    const answer = new Promise<T>((resolve, reject) => {
+      give = resolve;
+      refuse = reject;
+    });
+    return { answer, give, refuse };
+  };
+  const numbered = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, n) => ({
+      ...update,
+      id: `u${from + n}`,
+      title: `Item ${from + n}.`,
+    }));
+  const dismiss = async (user: ReturnType<typeof userEvent.setup>, title: string) => {
+    await user.click(screen.getByRole("button", { name: `Actions for ${title}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Dismiss" }));
+  };
+
+  it("skips no update when one is dismissed while more are loading", async () => {
+    let all = numbered(1, 101);
+    api.listHorizonUpdates.mockImplementation(async (_workspace, { offset = 0 }) => ({
+      updates: all.slice(offset, offset + 50),
+      next_offset: all.length > offset + 50 ? offset + 50 : null,
+    }));
+    const answered = later<void>();
+    api.markHorizonUpdates.mockImplementation(async (ids: string[], state) => {
+      // Dismissed on the server at once, though the answer is slow.
+      all = all.filter((row) => !ids.includes(row.id));
+      await answered.answer;
+      return { ids, state: marks(state) };
+    });
+    const user = userEvent.setup();
+    render(<HorizonWorkspace />);
+    await screen.findByText("Item 50.");
+    await dismiss(user, "Item 1.");
+    await user.click(screen.getByRole("button", { name: /load more/i }));
+    answered.give();
+    expect(await screen.findByText("Item 51.")).toBeInTheDocument();
+    expect(screen.queryByText("Item 1.")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /load more/i }));
+    expect(await screen.findByText("Item 101.")).toBeInTheDocument();
+  }, 20_000);
+
+  it("keeps a page loaded while the first was being refreshed", async () => {
+    const all = numbered(1, 60);
+    const page = (offset: number) => ({
+      updates: all.slice(offset, offset + 50),
+      next_offset: offset ? null : 50,
+    });
+    const refresh = later<ReturnType<typeof page>>();
+    api.listHorizonScans.mockResolvedValue([scan]);
+    let firstPages = 0;
+    api.listHorizonUpdates.mockImplementation(async (_workspace, { offset = 0 }) =>
+      // The scans arriving refreshes the first page.
+      offset === 0 && ++firstPages > 1 ? refresh.answer : page(offset),
+    );
+    const user = userEvent.setup();
+    render(<HorizonWorkspace />);
+    await screen.findByText("Item 50.");
+    await waitFor(() => expect(firstPages).toBe(2));
+    await user.click(screen.getByRole("button", { name: /load more/i }));
+    await screen.findByText("Item 60.");
+    refresh.give(page(0));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.getByText("Item 60.")).toBeInTheDocument();
+  }, 20_000);
+
+  it("doesn't blame one list for another's failure to load more", async () => {
+    const more = later<never>();
+    api.listHorizonUpdates.mockImplementation(async (_workspace, { offset }) =>
+      offset ? more.answer : { updates: [update], next_offset: 50 },
+    );
+    const user = userEvent.setup();
+    render(<HorizonWorkspace />);
+    await screen.findByText("New children's code");
+    await user.click(await screen.findByRole("button", { name: /load more/i }));
+    await user.click(screen.getByRole("button", { name: "Dismissed" }));
+    await screen.findByText("New children's code");
+    more.refuse(new Error("offline"));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.getByRole("button", { name: /load more/i })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+  });
+
+  it("selects nothing again on coming back to a list", async () => {
+    serve([{ ...update, saved_at: NOW }]);
+    const user = userEvent.setup();
+    render(<HorizonWorkspace />);
+    const box = () => screen.findByRole("checkbox", { name: "Select New children's code" });
+    await user.click(await box());
+    expect(await box()).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Saved" }));
+    expect(await box()).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Updates" }));
+    expect(await box()).not.toBeChecked();
+  });
+
+  it("follows Back to an earlier search", async () => {
+    window.history.replaceState(null, "", "/horizon?tab=updates&q=tax");
+    render(<HorizonWorkspace />);
+    const field = await screen.findByPlaceholderText("Search updates…");
+    expect(field).toHaveValue("tax");
+    window.history.replaceState(null, "", "/horizon?tab=updates&q=privacy");
+    fireEvent.popState(window);
+    expect(field).toHaveValue("privacy");
+    await waitFor(() =>
+      expect(api.listHorizonUpdates).toHaveBeenLastCalledWith(
+        "org-1",
+        expect.objectContaining({ search: "privacy" }),
+        expect.anything(),
+      ),
+    );
+    expect(window.location.search).toContain("q=privacy");
+  });
+
+  it("goes on watching a run after several failed looks", async () => {
+    vi.useFakeTimers();
+    try {
+      api.listHorizonScans.mockResolvedValueOnce([{ ...scan, run_state: "running" }]);
+      api.listHorizonScans.mockRejectedValue(new Error("offline"));
+      render(<HorizonWorkspace />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      for (let look = 2; look <= 4; look++) {
+        await act(() => vi.advanceTimersByTimeAsync(RUNNING_POLL_MS));
+        expect(api.listHorizonScans).toHaveBeenCalledTimes(look);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps an update as it was when saving it fails", async () => {
@@ -434,6 +575,26 @@ describe("sharing an update", () => {
         expect.anything(),
       ),
     );
+  });
+
+  it("filters by what shared updates are about", async () => {
+    window.history.replaceState(null, "", "/horizon?tab=updates&topic=Privacy&jurisdiction=Atlantis");
+    api.listHorizonScans.mockResolvedValue([]);
+    api.listHorizonUpdates.mockResolvedValue({
+      updates: [{ ...received, topic: "Privacy" }],
+      next_offset: null,
+      shared_terms: { jurisdictions: ["France"], topics: ["Tax", "Privacy"] },
+    });
+    const user = userEvent.setup();
+    render(<HorizonWorkspace />);
+    await screen.findByText("Sent to me");
+    await waitFor(() => {
+      const query = api.listHorizonUpdates.mock.lastCall![1];
+      expect(query.topic).toBe("Privacy");
+      expect(query.jurisdiction).toBeUndefined();
+    });
+    await user.click(screen.getByRole("button", { name: /Filter by topic/ }));
+    expect(await screen.findByRole("menuitem", { name: "Tax" })).toBeInTheDocument();
   });
 
   it("offers a first scan when there is nothing at all", async () => {
@@ -655,6 +816,26 @@ describe("an update's page", () => {
     ]);
   });
 
+  it("ends on the mark asked for last, however slow the first was", async () => {
+    let answerFirst = () => {};
+    api.markHorizonUpdate.mockImplementationOnce(
+      (_id, state) =>
+        new Promise((resolve) => {
+          answerFirst = () => resolve({ ...update, ...marks(state) });
+        }),
+    );
+    const user = userEvent.setup();
+    render(<HorizonUpdatePage updateId="update-1" />);
+    await user.click(await screen.findByRole("button", { name: "Mark as read" }));
+    // Reading it on opening is still on its way, and goes first.
+    expect(api.markHorizonUpdate).toHaveBeenCalledTimes(1);
+    answerFirst();
+    await user.click(await screen.findByRole("button", { name: "Mark as unread" }));
+    expect(await screen.findByRole("button", { name: "Mark as read" })).toBeInTheDocument();
+    await waitFor(() => expect(api.markHorizonUpdate).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("button", { name: "Mark as read" })).toBeInTheDocument();
+  });
+
   it("says when it rests on a listing alone", async () => {
     api.getHorizonUpdate.mockResolvedValue({ ...update, basis: "excerpt" });
     render(<HorizonUpdatePage updateId="update-1" />);
@@ -694,6 +875,26 @@ describe("a scan's page", () => {
       expect.objectContaining({ scan: "scan-1", view: "inbox" }),
       expect.anything(),
     );
+  });
+
+  it("stops showing a scan deleted elsewhere, but not one it can't reach", async () => {
+    vi.useFakeTimers();
+    try {
+      api.getHorizonScan.mockResolvedValueOnce({ ...scan, run_state: "running" });
+      api.getHorizonScan.mockRejectedValueOnce(new Error("offline"));
+      api.getHorizonScan.mockRejectedValue(new MikeApiError({ message: "Scan not found.", status: 404 }));
+      render(<HorizonScanPage scanId="scan-1" />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(() => vi.advanceTimersByTimeAsync(RUNNING_POLL_MS));
+      expect(screen.getByText("Rules on children's data")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(RUNNING_POLL_MS));
+      expect(screen.queryByText("Rules on children's data")).toBeNull();
+      expect(screen.getByText("Scan not found")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(RUNNING_POLL_MS * 3));
+      expect(api.getHorizonScan).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("runs, edits and deletes it", async () => {

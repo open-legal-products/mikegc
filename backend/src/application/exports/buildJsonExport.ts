@@ -226,8 +226,8 @@ async function loadUserTabularChats(
 
 /**
  * The horizon scans this user created, what they found, and the user's own
- * marks on it. An organization's scan needs current membership, even
- * for its creator.
+ * marks, on that and on colleagues' updates they can still open. An
+ * organization's scan needs current membership, even for its creator.
  */
 async function loadUserHorizonScans(
     db: Db,
@@ -245,9 +245,42 @@ async function loadUserHorizonScans(
     );
     const updates = await selectByIds(db, "horizon_updates", "scan_id", idsFrom(scans));
     // Keyed by update and user, so with one user each update has one row.
-    const states = await selectInBatches<Row>("export horizon_update_states", idsFrom(updates), (batch) =>
-        db.from("horizon_update_states").select("*").eq("user_id", userId).in("update_id", batch),
+    const marks = await selectAllByKey<Row>(
+        "export horizon_update_states",
+        () => db.from("horizon_update_states").select("*").eq("user_id", userId),
+        "update_id",
     );
+    const own = new Set(idsFrom(updates));
+    const elsewhere = idsFrom(marks, "update_id").filter((id) => !own.has(id));
+    const theirs = await selectByIds(db, "horizon_updates", "id", elsewhere, {
+        columns: "id, scan_id",
+    });
+    const open = new Set(
+        idsFrom(
+            (
+                await selectByIds(db, "horizon_scans", "id", idsFrom(theirs, "scan_id"), {
+                    columns: "id, org_id, visibility",
+                    filter: (query) => inWorkspace(query.eq("visibility", "organization"), orgId),
+                })
+            ).filter((scan) => memberOf.has(scan.org_id as string)),
+        ),
+    );
+    // One update at a time can be shared from a scan that can't be seen.
+    const shares = await selectInBatches<Row>("export horizon_update_shares", elsewhere, (batch) =>
+        inWorkspace(
+            db.from("horizon_update_shares").select("update_id, org_id").eq("user_id", userId).in("update_id", batch),
+            orgId,
+        ),
+    );
+    const readable = new Set([
+        ...own,
+        ...idsFrom(theirs.filter((update) => open.has(update.scan_id as string))),
+        ...idsFrom(
+            shares.filter((share) => typeof share.org_id !== "string" || memberOf.has(share.org_id)),
+            "update_id",
+        ),
+    ]);
+    const states = marks.filter((mark) => readable.has(mark.update_id as string));
     return {
         horizon_scans: scans,
         horizon_updates: updates,

@@ -23,8 +23,12 @@ export function useHorizonItem<T>(
       },
       (error) => {
         if (controller.signal.aborted) return;
+        const missing = describeError(error).kind === "not_found";
+        // Deleted, or no longer theirs. After any other failure what was
+        // loaded is still the best there is to show.
+        if (missing) setItem(null);
         setProblem({
-          missing: describeError(error).kind === "not_found",
+          missing,
           message: userFacingApiError(error, failure),
         });
         setLooks((n) => n + 1);

@@ -1507,7 +1507,15 @@ export interface HorizonMarked {
   state: Partial<Pick<HorizonUpdate, "read_at" | "saved_at" | "dismissed_at">>;
 }
 
+/** What the updates shared with someone are about, to filter the feed by. */
+export interface HorizonSharedTerms {
+  jurisdictions: string[];
+  topics: string[];
+}
+
 export interface HorizonFeedPage {
+  /** With the first page only. */
+  shared_terms: HorizonSharedTerms | null;
   updates: HorizonUpdate[];
   /** The offset of the next page, or null at the end. */
   next_offset: number | null;

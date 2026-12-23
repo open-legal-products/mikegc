@@ -8537,11 +8537,15 @@ create table if not exists public.horizon_scans (
   last_run jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
+  -- Which version of what it watches for its pages are judged against.
+  criteria_revision integer not null default 1,
   constraint horizon_scans_visibility_check check (visibility in ('private', 'organization')
     and (org_id is not null or visibility = 'private')),
   constraint horizon_scans_frequency_check check (frequency in ('hourly', 'daily', 'weekly')),
   constraint horizon_scans_status_check check (status in ('active', 'paused')),
-  constraint horizon_scans_run_state_check check (run_state in ('idle', 'queued', 'running'))
+  constraint horizon_scans_run_state_check check (run_state in ('idle', 'queued', 'running')),
+  constraint horizon_scans_watches_something
+    check (jsonb_array_length(sources) > 0 or (search_web and cardinality(topics) > 0))
 );
 create index if not exists idx_horizon_scans_user on public.horizon_scans(user_id);
 create index if not exists idx_horizon_scans_org on public.horizon_scans(org_id);
@@ -8587,7 +8591,9 @@ create table if not exists public.horizon_seen_pages (
   scan_id uuid not null references public.horizon_scans(id) on delete cascade,
   url_key text not null,
   seen_at timestamptz not null default now(),
-  primary key (scan_id, url_key)
+  -- The scan's when the run that judged the page began.
+  criteria_revision integer not null default 1,
+  primary key (scan_id, criteria_revision, url_key)
 );
 alter table public.horizon_seen_pages enable row level security;
 
@@ -8632,6 +8638,66 @@ grant all on public.horizon_scans, public.horizon_updates,
   to service_role;
 revoke all on public.horizon_update_shares from public, anon, authenticated;
 grant all on public.horizon_update_shares to service_role;
+
+-- Changing what a scan watches for re-opens the pages it has judged, in the
+-- same transaction as the change.
+create or replace function public.horizon_scan_criteria_changed()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if (new.intent, new.jurisdictions, new.topics, new.industries)
+    is distinct from (old.intent, old.jurisdictions, old.topics, old.industries) then
+    new.criteria_revision := old.criteria_revision + 1;
+    delete from public.horizon_seen_pages where scan_id = old.id;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists horizon_scans_criteria_changed on public.horizon_scans;
+create trigger horizon_scans_criteria_changed before update on public.horizon_scans
+  for each row execute function public.horizon_scan_criteria_changed();
+
+-- At most 25 scans for each person, counted one request at a time.
+create or replace function public.horizon_scan_limit()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('horizon_scans:' || new.user_id::text, 0));
+  if (select count(*) from public.horizon_scans where user_id = new.user_id) >= 25 then
+    raise exception using errcode = 'P0001', message = 'horizon_scan_limit';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists horizon_scans_limit on public.horizon_scans;
+create trigger horizon_scans_limit before insert on public.horizon_scans
+  for each row execute function public.horizon_scan_limit();
+
+-- A departing person's public scans go to another owner of each organization.
+-- Holds the organization as remove_org_member does, so that an owner who is
+-- leaving too is either not chosen or hands these on in turn.
+create or replace function public.horizon_hand_over_scans(p_user_id uuid)
+returns void language plpgsql set search_path = '' as $$
+declare v_org uuid; v_successor uuid;
+begin
+  for v_org in
+    select distinct org_id from public.horizon_scans
+    where user_id = p_user_id and visibility = 'organization' order by org_id
+  loop
+    perform 1 from public.organizations where id = v_org for update;
+    v_successor := public.org_default_departure_successor(v_org, array[p_user_id]);
+    -- No other owner: nobody is left to run them as, so they go with the account.
+    if v_successor is not null then
+      update public.horizon_scans set user_id = v_successor
+      where user_id = p_user_id and org_id = v_org and visibility = 'organization';
+    end if;
+  end loop;
+end;
+$$;
+
+revoke all on function public.horizon_scan_criteria_changed(), public.horizon_scan_limit(),
+  public.horizon_hand_over_scans(uuid) from public, anon, authenticated;
+grant execute on function public.horizon_scan_criteria_changed(), public.horizon_scan_limit(),
+  public.horizon_hand_over_scans(uuid) to service_role;
 
 -- A page of the feed: the updates of the scans the caller was found to have
 -- access to, and with p_shared the ones shared with them in one workspace.
@@ -15678,5 +15744,6 @@ insert into public.schema_migrations (filename) values
   ('20261216_01_intake_side_effect_guards.sql'),
   ('20261216_02_intake_upload_version_guard.sql'),
   ('20261222_01_horizon_scanning.sql'),
-  ('20261223_01_horizon_feed_search.sql')
+  ('20261223_01_horizon_feed_search.sql'),
+  ('20261223_02_horizon_scan_rules.sql')
 on conflict (filename) do nothing;

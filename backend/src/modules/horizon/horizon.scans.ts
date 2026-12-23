@@ -5,12 +5,14 @@ import {
   isOrgAdmin,
   resolveStandaloneOrgId,
 } from "../../lib/access";
+import { reportError } from "../../lib/observability/sentry";
 import { failure, internalFailure, ok, type ServiceResult } from "../../lib/serviceResult";
 import type { Db } from "../../lib/supabase";
 import { PERSONAL_WORKSPACE, type WorkspaceFilter } from "../../lib/workspace";
 import { queueHorizonRun } from "./horizon.jobs";
 import { dbFailure, type ScanRow } from "./horizon.shared";
 
+/** Kept by the database, in horizon_scan_limit(). */
 const MAX_SCANS_PER_PERSON = 25;
 
 const words = (max: number) => z.string().trim().min(1).max(max);
@@ -65,7 +67,7 @@ const NOTHING_TO_WATCH =
 type Access = { row: ScanRow; canManage: boolean };
 
 function serialize({ row, canManage }: Access, userId: string): HorizonScan {
-  const { user_id, ...scan } = row;
+  const { user_id, criteria_revision: _revision, ...scan } = row;
   return { ...scan, is_creator: user_id === userId, can_manage: canManage };
 }
 
@@ -160,25 +162,23 @@ export async function createHorizonScan(
   if (!org.orgId && input.visibility === "organization")
     return failure("validation", "A scan in Personal can't be shared with an organization.");
   try {
-    const { count, error: countError } = await db
-      .from("horizon_scans")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", args.userId);
-    if (countError) throw dbFailure(countError, "horizon.scan.count");
-    if ((count ?? 0) >= MAX_SCANS_PER_PERSON)
-      return failure(
-        "conflict",
-        `You can have up to ${MAX_SCANS_PER_PERSON} scans. Delete one to add another.`,
-      );
-    // Due now: the first run is queued below, and if that fails the sweep
-    // finds it.
     const { data, error } = await db
       .from("horizon_scans")
       .insert({ ...input, org_id: org.orgId, user_id: args.userId })
       .select("*")
       .single();
+    if (error?.message === "horizon_scan_limit")
+      return failure(
+        "conflict",
+        `You can have up to ${MAX_SCANS_PER_PERSON} scans. Delete one to add another.`,
+      );
     if (error) throw dbFailure(error, "horizon.scan.create");
-    const row = await queueHorizonRun(db, data as ScanRow);
+    // The scan is saved whatever happens here, and is due: a first run that
+    // can't be queued now is queued by the sweep.
+    const row = await queueHorizonRun(db, data as ScanRow).catch((cause: unknown) => {
+      reportError(cause, { level: "warning", tags: { component: "horizon" } });
+      return data as ScanRow;
+    });
     return ok(serialize({ row, canManage: true }, args.userId));
   } catch (error) {
     return internalFailure(error);
@@ -197,9 +197,6 @@ async function manageable(
     return failure("forbidden", "Only the scan's creator or an organization admin can change it.");
   return ok(access.row);
 }
-
-/** The fields that decide what is relevant: a change re-opens old judgments. */
-const JUDGED_BY = ["intent", "jurisdictions", "topics", "industries"] as const;
 
 export async function updateHorizonScan(
   db: Db,
@@ -231,22 +228,19 @@ export async function updateHorizonScan(
       patch.last_error = null;
       patch.next_run_at = new Date().toISOString();
     }
-    const rejudge = JUDGED_BY.some(
-      (field) =>
-        patch[field] !== undefined &&
-        JSON.stringify(patch[field]) !== JSON.stringify(row[field]),
-    );
+    // Changing what it watches for re-opens the pages it has judged; the
+    // database does that with the change itself.
     const { data, error } = await db
       .from("horizon_scans")
       .update({ ...patch, updated_at: new Date().toISOString() })
       .eq("id", row.id)
       .select("*")
       .single();
+    // Someone else's change, made since the scan was read, left this one with
+    // nothing to watch.
+    if (error?.message?.includes("horizon_scans_watches_something"))
+      return failure("validation", NOTHING_TO_WATCH);
     if (error) throw dbFailure(error, "horizon.scan.update");
-    if (rejudge) {
-      const cleared = await db.from("horizon_seen_pages").delete().eq("scan_id", row.id);
-      if (cleared.error) throw dbFailure(cleared.error, "horizon.scan.rejudge");
-    }
     return ok(serialize({ row: data as ScanRow, canManage: true }, args.userId));
   } catch (error) {
     return internalFailure(error);

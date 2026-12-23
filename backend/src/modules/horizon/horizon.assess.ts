@@ -8,6 +8,7 @@ import { AppError } from "../../lib/appError";
 import { completeText } from "../../lib/llm";
 import { parseModelJson } from "../../lib/modelJson";
 import type { Candidate } from "./horizon.candidates";
+import { namesDay } from "./horizon.dates";
 import {
   DATA_RULE,
   clip,
@@ -62,6 +63,9 @@ function ask(
   });
 }
 
+const isPageNumber = (value: unknown, count: number) =>
+  Number.isInteger(value) && (value as number) >= 1 && (value as number) <= count;
+
 /** The candidates worth reading, best first. */
 export async function chooseCandidates(
   scan: ScanRow,
@@ -95,14 +99,11 @@ Answer with one JSON object and nothing else: {"keep": [page numbers, most impor
     ].join("\n"),
   });
   const keep = parseModelJson(raw)?.keep;
-  if (!Array.isArray(keep))
+  // Every page left out is never looked at again, so an answer that names one
+  // that isn't there is not taken for a judgment of the rest.
+  if (!Array.isArray(keep) || !keep.every((number) => isPageNumber(number, args.candidates.length)))
     throw new AppError("horizon.triage_unreadable", "The model's triage could not be read");
-  const chosen = new Set<Candidate>();
-  for (const number of keep) {
-    const page = args.candidates[Number(number) - 1];
-    if (page) chosen.add(page);
-  }
-  return [...chosen];
+  return [...new Set(keep.map((number: number) => args.candidates[number - 1]))];
 }
 
 /** Letters and digits only, so typography and markup don't decide a match. */
@@ -136,7 +137,9 @@ export function readAssessment(
   const jurisdiction = clip(output.jurisdiction, 120);
   const quote = clip(output.quote, 600);
   // A deadline is acted on, so it needs the page's own words behind it.
-  const keyDate = saysSo(page.text, clip(output.key_date_quote, 300)) ? isoDay(output.key_date) : null;
+  const words = clip(output.key_date_quote, 300);
+  const day = isoDay(output.key_date);
+  const keyDate = day && saysSo(page.text, words) && namesDay(words, day) ? day : null;
   return {
     title: clip(output.title, 300) || page.title,
     summary,
@@ -186,7 +189,7 @@ Otherwise:
  "published_on": "YYYY-MM-DD" or null,
  "key_date": the next date that matters (in force, comment or compliance deadline) as "YYYY-MM-DD", or null,
  "key_date_label": what happens on that date, or null,
- "key_date_quote": the page's exact words giving that date, or null,
+ "key_date_quote": the page's exact words giving that date, with its day, month and year, or null,
  "quote": one sentence copied exactly from the page that best supports the summary}`,
     user: [
       "SCAN:",

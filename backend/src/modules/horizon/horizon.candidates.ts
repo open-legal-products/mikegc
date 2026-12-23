@@ -44,7 +44,7 @@ export function urlKey(raw: string): string {
   }
   url.searchParams.sort();
   const path = url.pathname.replace(/\/+$/, "");
-  const normal = `${url.hostname.replace(/^www\./, "")}${path}${url.search}`;
+  const normal = `${url.host.replace(/^www\./, "")}${path}${url.search}`;
   return createHash("sha256").update(normal).digest("hex");
 }
 

@@ -97,6 +97,7 @@ const DEFAULTS: Record<string, () => Row> = {
     status: "active",
     run_state: "idle",
     next_run_at: new Date().toISOString(),
+    criteria_revision: 1,
   }),
   intake_channel_links: () => ({ id: randomUUID(), address: {}, created_at: new Date().toISOString() }),
   intake_messages: () => ({ created_at: new Date().toISOString() }),

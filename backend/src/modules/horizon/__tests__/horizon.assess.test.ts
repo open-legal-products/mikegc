@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readAssessment } from "../horizon.assess";
+import { namesDay } from "../horizon.dates";
 import { isStale, searchQueries, urlKey } from "../horizon.candidates";
 
 const scan = { jurisdictions: ["United Kingdom"], topics: ["Data protection"] };
@@ -56,6 +57,9 @@ describe("reading a page's assessment", () => {
     for (const unsupported of [
       dated("2027-04-01", "comply by 1 April 2027"),
       dated("2027-03-01", null),
+      // The page's words, but for another day.
+      dated("2027-04-01", "comply by 1 March 2027"),
+      dated("2027-03-01", "The ICO has fined"),
       dated("2027-02-30", "comply by 1 March 2027"),
     ])
       expect(unsupported).toMatchObject({ key_date: null, key_date_label: null });
@@ -78,11 +82,47 @@ describe("reading a page's assessment", () => {
   });
 });
 
+describe("finding a day in a page's words", () => {
+  it.each([
+    "comply by 1 March 2027",
+    "on the 1st day of March, 2027",
+    "Effective March 1st, 2027.",
+    "effective Mar. 1, 2027",
+    "between 1 March and 5 April 2027",
+    "from 2027-03-01T00:00",
+    "by 01/03/2027",
+    "le 1er mars 2027",
+    "ab dem 1. März 2027",
+    "antes del 1 de marzo de 2027",
+    "od 1 marca 2027 r.",
+    "2027年3月1日から施行",
+  ])("reads %s", (passage) => {
+    expect(namesDay(passage, "2027-03-01")).toBe(true);
+  });
+
+  it.each([
+    "comply by 1 April 2027",
+    "comply by 11 March 2027",
+    "comply by 1 March 2028",
+    // The model would be supplying the rest.
+    "comply by 1 March",
+    "from March 2027",
+    "within 90 days",
+    // Each part is there, but not as one date.
+    "from 5 March 2026 to 1 April 2027",
+    "",
+  ])("doesn't take %s for it", (passage) => {
+    expect(namesDay(passage, "2027-03-01")).toBe(false);
+  });
+});
+
 describe("choosing where to look", () => {
   it("gives one page one key, however it is linked", () => {
     const key = urlKey("https://www.ico.org.uk/news/1/?id=7&utm_source=rss#top");
     expect(urlKey("http://ico.org.uk/news/1?id=7")).toBe(key);
     expect(urlKey("https://ico.org.uk/news/1?id=8")).not.toBe(key);
+    expect(urlKey("https://ico.org.uk:443/news/1?id=7")).toBe(key);
+    expect(urlKey("https://ico.org.uk:8443/news/1?id=7")).not.toBe(key);
   });
 
   it("searches topics by jurisdiction, taking turns when there are too many", () => {

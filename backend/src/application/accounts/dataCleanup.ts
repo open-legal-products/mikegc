@@ -868,34 +868,12 @@ async function handOverOrgPlaybooks(db: Db, userId: string) {
 
 /**
  * An organization keeps the horizon scans its members shared, as it keeps
- * their playbooks: each moves to the successor, who it then runs as. Private
+ * their playbooks: each moves to another owner, who it then runs as. Private
  * and Personal scans go with the account.
  */
 async function handOverOrgHorizonScans(db: Db, userId: string) {
-    const rows = await selectEveryRow<{ org_id?: string | null }>(
-        "Failed to load organization horizon scans",
-        () =>
-            db
-                .from("horizon_scans")
-                .select("id, org_id")
-                .eq("user_id", userId)
-                .eq("visibility", "organization"),
-    );
-    for (const orgId of uniqueIds(rows.map((row) => row.org_id ?? null))) {
-        const successor = await db.rpc("org_default_departure_successor", {
-            p_org_id: orgId,
-            p_departing: [userId],
-        });
-        await throwIfError(successor.error, "Failed to find a horizon scan successor");
-        if (typeof successor.data !== "string" || !successor.data) continue;
-        const { error } = await db
-            .from("horizon_scans")
-            .update({ user_id: successor.data })
-            .eq("user_id", userId)
-            .eq("org_id", orgId)
-            .eq("visibility", "organization");
-        await throwIfError(error, "Failed to hand over organization horizon scans");
-    }
+    const { error } = await db.rpc("horizon_hand_over_scans", { p_user_id: userId });
+    await throwIfError(error, "Failed to hand over organization horizon scans");
 }
 
 /**

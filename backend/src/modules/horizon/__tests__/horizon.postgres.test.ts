@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,8 +36,8 @@ describe.skipIf(!container)("the horizon feed", () => {
         sql(readFileSync(resolve("schema.sql"), "utf8"));
         sql(`insert into auth.users(id,email,email_confirmed_at) values
             ('${USER}','one@example.test',now()),('${OTHER}','two@example.test',now());
-          insert into public.horizon_scans(id,user_id,name,intent) values
-            ('${SCAN}','${USER}','Shown','x'),('${HIDDEN}','${OTHER}','Hidden','x');
+          insert into public.horizon_scans(id,user_id,name,intent,topics) values
+            ('${SCAN}','${USER}','Shown','x','{Data}'),('${HIDDEN}','${OTHER}','Hidden','x','{Data}');
           insert into public.horizon_updates(scan_id,url,url_key,source_name,title,summary,relevance,jurisdiction,topic,published_on,created_at) values
             ('${SCAN}','https://a.test','a','A','low-new','s','low','UK','Data','2026-12-20','2026-12-21'),
             ('${SCAN}','https://b.test','b','B','high-old','s','high','EU','Data','2026-12-01','2026-12-22'),
@@ -88,7 +88,7 @@ describe.skipIf(!container)("the horizon feed", () => {
         const org = "00000000-0000-4000-8000-0000000000b1";
         sql(`insert into public.organizations(id,name,created_by) values ('${org}','Org','${OTHER}');
           insert into public.org_members(org_id,user_id,role) values ('${org}','${OTHER}','owner'),('${org}','${USER}','member');
-          insert into public.horizon_scans(id,user_id,org_id,name,intent) values ('${ORG_SCAN}','${OTHER}','${org}','Org scan','x');
+          insert into public.horizon_scans(id,user_id,org_id,name,intent,topics) values ('${ORG_SCAN}','${OTHER}','${org}','Org scan','x','{Data}');
           insert into public.horizon_updates(scan_id,url,url_key,source_name,title,summary,relevance,relevance_reason) values
             ('${ORG_SCAN}','https://o.test','o','O','org-shared','s','high','secret'),
             ('${ORG_SCAN}','https://p.test','p','P','org-unshared','s','high','secret');
@@ -110,10 +110,88 @@ describe.skipIf(!container)("the horizon feed", () => {
         expect(shared(org)).not.toContain("org-shared");
     });
 
+    /** Holds what the first statement did for a moment, while the second runs. */
+    const together = async (first: string, second: string) => {
+        const run = (input: string) =>
+            new Promise<string>((done) => {
+                const child = execFile(
+                    "docker",
+                    ["exec", "-i", container!, "psql", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-XqAt"],
+                    (error, stdout, stderr) => done(error ? stderr : stdout.trim()),
+                );
+                child.stdin!.end(input);
+            });
+        const held = run(`begin; ${first}; select pg_sleep(2); commit;`);
+        await new Promise((done) => setTimeout(done, 700));
+        return [await run(second), await held];
+    };
+    const person = (n: number) => `00000000-0000-4000-8000-0000000001${String(n).padStart(2, "0")}`;
+
+    it("judges pages again when what the scan watches for changes, and only then", () => {
+        const scan = "00000000-0000-4000-8000-0000000000c1";
+        sql(`insert into auth.users(id,email) values ('${person(1)}','p1@example.test');
+          insert into public.horizon_scans(id,user_id,name,intent,topics) values ('${scan}','${person(1)}','S','x','{A}');
+          insert into public.horizon_seen_pages(scan_id,url_key) values ('${scan}','k')`);
+        const after = (change: string) =>
+            sql(`update public.horizon_scans set ${change} where id = '${scan}';
+              select s.criteria_revision, (select count(*) from public.horizon_seen_pages p where p.scan_id = s.id)
+              from public.horizon_scans s where s.id = '${scan}'`);
+        expect(after("name = 'T', topics = '{A}', run_state = 'running'")).toBe("1|1");
+        expect(after("topics = '{B}'")).toBe("2|0");
+        // The page can be judged under each version.
+        sql(`insert into public.horizon_seen_pages(scan_id,criteria_revision,url_key) values ('${scan}',1,'k'),('${scan}',2,'k')`);
+    });
+
+    it("never leaves a scan with nothing to watch, however two changes meet", async () => {
+        const scan = "00000000-0000-4000-8000-0000000000c2";
+        sql(`insert into public.horizon_scans(id,user_id,name,intent,topics,sources) values
+          ('${scan}','${USER}','S','x','{A}','[{"name":"a","url":"https://a.test"}]')`);
+        const change = (set: string) => `update public.horizon_scans set ${set} where id = '${scan}'`;
+        const [second] = await together(change("sources = '[]'"), change("search_web = false"));
+        expect(second).toContain("horizon_scans_watches_something");
+        expect(sql(`select search_web from public.horizon_scans where id = '${scan}'`)).toBe("t");
+    });
+
+    it("keeps a person to 25 scans, however two requests meet", async () => {
+        const add = (from: number, to = from) =>
+            `insert into public.horizon_scans(user_id,name,intent,topics)
+             select '${person(2)}','S' || n,'x','{A}' from generate_series(${from},${to}) n`;
+        sql(`insert into auth.users(id,email) values ('${person(2)}','p2@example.test'); ${add(1, 24)}`);
+        const [second, first] = await together(add(25), add(26));
+        expect(first).not.toContain("horizon_scan_limit");
+        expect(second).toContain("horizon_scan_limit");
+        expect(sql(`select count(*) from public.horizon_scans where user_id = '${person(2)}'`)).toBe("25");
+    });
+
+    it("hands a leaver's public scans to an owner who isn't leaving too", async () => {
+        const org = "00000000-0000-4000-8000-0000000000b2";
+        const scan = "00000000-0000-4000-8000-0000000000c3";
+        const [leaver, next, last] = [person(3), person(4), person(5)];
+        sql(`insert into auth.users(id,email) values ('${leaver}','p3@example.test'),('${next}','p4@example.test'),('${last}','p5@example.test');
+          insert into public.organizations(id,name,created_by,kind) values ('${org}','Team','${next}','team');
+          insert into public.org_members(org_id,user_id,role) values ('${org}','${next}','owner'),('${org}','${last}','owner'),('${org}','${leaver}','member');
+          insert into public.horizon_scans(id,user_id,org_id,visibility,name,intent,topics) values
+            ('${scan}','${leaver}','${org}','organization','Public','x','{A}'),
+            (gen_random_uuid(),'${leaver}','${org}','private','Private','x','{A}')`);
+        const owner = () => sql(`select user_id from public.horizon_scans where id = '${scan}'`);
+        const handOver = (user: string) => `select public.horizon_hand_over_scans('${user}')`;
+        // The first choice is leaving at that moment.
+        await together(
+            `select public.remove_org_member('${org}','${next}','${next}',null)`,
+            handOver(leaver),
+        );
+        expect(owner()).toBe(last);
+        expect(sql(`select count(*) from public.horizon_scans where user_id = '${leaver}'`)).toBe("1");
+        // Nobody else is left to have it.
+        sql(handOver(last));
+        expect(owner()).toBe(last);
+    });
+
     it("is open to the backend's role alone", () => {
         const allowed = (role: string) =>
             sql(`select has_function_privilege('${role}', p.oid, 'execute') from pg_proc p where p.proname = 'horizon_feed'`);
         expect([allowed("anon"), allowed("authenticated"), allowed("service_role")]).toEqual(["f", "f", "t"]);
+        expect(sql("select bool_or(has_function_privilege('authenticated', p.oid, 'execute')) from pg_proc p where p.proname like 'horizon\\_%'")).toBe("f");
         expect(sql("select bool_or(has_table_privilege('authenticated', c.oid, 'select')) from pg_class c where c.relname like 'horizon_%' and c.relkind = 'r'")).toBe("f");
     });
 });
