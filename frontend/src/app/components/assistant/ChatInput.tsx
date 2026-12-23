@@ -28,6 +28,7 @@ import {
     ExcerptModalUI,
     ExcerptPillUI,
 } from "@mike/ui";
+import { HorizonPill } from "./HorizonPill";
 import { IntakePill } from "./IntakePill";
 import {
     IntakeRequestPickerModal,
@@ -105,11 +106,8 @@ export interface ChatInputHandle {
      * prompt when the draft is empty; nothing is sent until the user sends it.
      */
     startIntake: (intake: { id: string; title: string }, prompt?: string) => void;
-    /**
-     * Suggests a message when the draft is empty; the user sends it. Returns
-     * whether it did.
-     */
-    suggest: (prompt: string) => boolean;
+    /** Attaches a horizon update to draft about, as `startIntake` does a request. */
+    startHorizon: (update: { id: string; title: string }, prompt?: string) => void;
 }
 
 interface Props {
@@ -223,6 +221,10 @@ function ChatInputForChatImpl(
         title: string;
     } | null>(null);
     const [selectedIntake, setSelectedIntake] = useState<{
+        id: string;
+        title: string;
+    } | null>(null);
+    const [selectedHorizon, setSelectedHorizon] = useState<{
         id: string;
         title: string;
     } | null>(null);
@@ -529,9 +531,7 @@ function ChatInputForChatImpl(
     );
 
     /** A draft already typed stays; the suggestion fills an empty one. */
-    function suggest(prompt: string | undefined): boolean {
-        // The field itself, since typing can be ahead of the last render.
-        const empty = !(textareaRef.current?.value ?? value).trim();
+    function suggest(prompt: string | undefined) {
         if (prompt !== undefined)
             setValue((current) => (current.trim() ? current : prompt));
         requestAnimationFrame(() => {
@@ -546,11 +546,9 @@ function ChatInputForChatImpl(
                 textarea.value.length,
             );
         });
-        return empty;
     }
 
     useImperativeHandle(ref, () => ({
-        suggest,
         addDoc: (doc: Document) => {
             setAttachedDocs((prev) => {
                 if (prev.some((d) => d.id === doc.id)) return prev;
@@ -577,6 +575,10 @@ function ChatInputForChatImpl(
         },
         startIntake: (intake, prompt) => {
             setSelectedIntake(intake);
+            suggest(prompt);
+        },
+        startHorizon: (update, prompt) => {
+            setSelectedHorizon(update);
             suggest(prompt);
         },
         startSkill: (skill, prompt) => {
@@ -704,6 +706,7 @@ function ChatInputForChatImpl(
         setSelectedSkill(null);
         setSelectedPlaybook(null);
         setSelectedIntake(null);
+        setSelectedHorizon(null);
         setExcerpts([]);
 
         onSubmit?.({
@@ -713,6 +716,7 @@ function ChatInputForChatImpl(
             skill: skill ?? undefined,
             playbook: selectedPlaybook ?? undefined,
             intake: selectedIntake ?? undefined,
+            horizon: selectedHorizon ?? undefined,
             model,
             reasoning: reasoningLevel,
         });
@@ -807,6 +811,7 @@ function ChatInputForChatImpl(
                     {(selectedSkill ||
                         selectedPlaybook ||
                         selectedIntake ||
+                        selectedHorizon ||
                         attachedDocs.length > 0 ||
                         uploadingFiles.length > 0 ||
                         excerpts.length > 0) && (
@@ -857,6 +862,12 @@ function ChatInputForChatImpl(
                                 <IntakePill
                                     title={selectedIntake.title}
                                     onRemove={() => setSelectedIntake(null)}
+                                />
+                            )}
+                            {selectedHorizon && (
+                                <HorizonPill
+                                    update={selectedHorizon}
+                                    onRemove={() => setSelectedHorizon(null)}
                                 />
                             )}
                             {attachedDocs.map((doc) => (

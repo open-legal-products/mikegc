@@ -105,6 +105,9 @@ describe.skipIf(!container)("the horizon feed", () => {
         expect(shared(org)).not.toMatch(/hidden|org-unshared|secret/);
         expect(feed("p_shared => true, p_shared_org => '" + org + "', p_search => 'secret'")).toBe("");
         expect(feed()).not.toContain("hidden");
+        // Shared on by someone else, it says so.
+        sql(`update public.horizon_update_shares set shared_by = '${USER}' where org_id = '${org}'`);
+        expect(shared(org)).toContain(`org-shared|-|${USER}|`);
         // Leaving the organization ends the share.
         sql(`delete from public.org_members where org_id = '${org}' and user_id = '${USER}'`);
         expect(shared(org)).not.toContain("org-shared");

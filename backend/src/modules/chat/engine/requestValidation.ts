@@ -157,11 +157,11 @@ function parseMessageFiles(
   return { ok: true, value: files };
 }
 
-/** A picked skill, playbook or intake request: `{ id, title }`. */
+/** A picked skill, playbook, intake request or horizon update: `{ id, title }`. */
 function parseMessageSkill(
   value: unknown,
   messageIndex: number,
-  field: "skill" | "playbook" | "intake" = "skill",
+  field: "skill" | "playbook" | "intake" | "horizon" = "skill",
 ): ValidationResult<NonNullable<ChatMessage["skill"]>> {
   if (!isRecord(value)) {
     return {
@@ -244,6 +244,13 @@ export function parseChatMessages(
       intake = parsedIntake.value;
     }
 
+    let horizon: ChatMessage["horizon"];
+    if (message.horizon !== undefined) {
+      const parsedHorizon = parseMessageSkill(message.horizon, index, "horizon");
+      if (!parsedHorizon.ok) return parsedHorizon;
+      horizon = parsedHorizon.value;
+    }
+
     messages.push({
       role,
       content: message.content,
@@ -251,6 +258,7 @@ export function parseChatMessages(
       ...(skill ? { skill } : {}),
       ...(playbook ? { playbook } : {}),
       ...(intake ? { intake } : {}),
+      ...(horizon ? { horizon } : {}),
     });
   }
 

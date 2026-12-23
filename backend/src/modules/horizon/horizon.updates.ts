@@ -6,7 +6,7 @@ import { loadCreatorProfiles, profileAttributionName } from "../../lib/userLooku
 import { PERSONAL_WORKSPACE, type WorkspaceFilter } from "../../lib/workspace";
 import { loadScanAccess, loadVisibleScans } from "./horizon.scans";
 import { dbFailure } from "./horizon.shared";
-import { loadSharedTerms, sharedAmong } from "./horizon.sharing";
+import { loadScanOwner, loadSharedTerms, sharedAmong } from "./horizon.sharing";
 
 const PAGE_SIZE = 50;
 
@@ -108,8 +108,8 @@ export async function getHorizonUpdate(
     const update = data as (Omit<HorizonUpdate, keyof StateRow> & { scan_id: string }) | null;
     if (!update) return failure("not_found", "Update not found.");
     const access = await loadScanAccess(db, args.userId, update.scan_id);
-    if (!access && !(await sharedAmong(db, args.userId, [update.id])).has(update.id))
-      return failure("not_found", "Update not found.");
+    const shared = access ? null : await sharedAmong(db, args.userId, [update.id]);
+    if (shared && !shared.has(update.id)) return failure("not_found", "Update not found.");
     const scan = access?.row ?? (await loadScanOwner(db, update.scan_id));
     const state = await db
       .from("horizon_update_states")
@@ -124,7 +124,7 @@ export async function getHorizonUpdate(
         {
           ...update,
           ...((state.data as StateRow | null) ?? NO_STATE),
-          shared_by: access ? null : scan.user_id,
+          shared_by: shared && (shared.get(update.id) ?? scan.user_id),
           // A share opens the update, not what its scan was asked to look for.
           ...(!access && { scan_id: null, relevance_reason: "" }),
         },
@@ -135,16 +135,6 @@ export async function getHorizonUpdate(
   } catch (error) {
     return internalFailure(error);
   }
-}
-
-async function loadScanOwner(db: Db, scanId: string) {
-  const { data, error } = await db
-    .from("horizon_scans")
-    .select("user_id, org_id")
-    .eq("id", scanId)
-    .single();
-  if (error) throw dbFailure(error, "horizon.scan.read");
-  return data as { user_id: string; org_id: string | null };
 }
 
 const stateBody = z

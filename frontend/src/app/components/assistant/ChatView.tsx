@@ -95,14 +95,11 @@ import {
 import { can, roleFrom } from "@/app/lib/permissions";
 import { AssistantChatHistoryMenu } from "./AssistantChatHistoryMenu";
 import { cn } from "@/app/lib/utils";
-import {
-    notifyError,
-    notifyPartialFailure,
-    userFacingApiError,
-} from "@/app/lib/userFacingError";
+import { notifyError, userFacingApiError } from "@/app/lib/userFacingError";
 import { getHorizonUpdate, getIntakeRequest, getPlaybook } from "@/app/lib/mikeApi";
 import {
     LINKED_HORIZON_DRAFT_PARAM,
+    LINKED_HORIZON_ORG_PARAM,
     LINKED_HORIZON_PARAM,
     horizonDraftPrompt,
 } from "@/app/lib/assistantHorizonLink";
@@ -1035,9 +1032,37 @@ export function AssistantChatColumn({
         );
     }, [paneId, canWrite, chatLoading]);
 
-    // Drafting from a horizon update opens a new chat with `?horizon=`: a
-    // suggested prompt about it waits in the composer, unsent. Then drop it
-    // from the URL.
+    // A chat about something from a workspace is filed in that workspace, so
+    // a link to it opened elsewhere switches there first; the page that opens
+    // there reads the link again, so this one leaves it alone.
+    const {
+        workspaceId: activeWorkspaceId,
+        organizations,
+        setWorkspace,
+    } = useWorkspace();
+    const openLinkedWorkspace = useCallback(
+        (org: string, reason: string): "here" | "switched" | "unknown" => {
+            if (activeWorkspaceId === null || activeWorkspaceId === org)
+                return "here";
+            const name =
+                org === PERSONAL_WORKSPACE
+                    ? PERSONAL_WORKSPACE_LABEL
+                    : organizations?.find((candidate) => candidate.id === org)
+                          ?.name;
+            // Which organizations are theirs isn't known yet, or it is not
+            // one of them: reading the item is then refused, and says so.
+            if (name === undefined)
+                return organizations === null ? "unknown" : "here";
+            setWorkspace(org);
+            notifyWorkspaceSwitched(name, reason);
+            return "switched";
+        },
+        [activeWorkspaceId, organizations, setWorkspace],
+    );
+
+    // Drafting from a horizon update opens a new chat with `?horizon=`: its
+    // pill and a suggested prompt wait in the composer, and nothing is sent
+    // until the user sends it. Then drop it from the URL.
     const linkedHorizonHandled = useRef(false);
     useEffect(() => {
         const input = chatInputRef.current;
@@ -1046,9 +1071,16 @@ export function AssistantChatColumn({
         const params = new URLSearchParams(window.location.search);
         const updateId = params.get(LINKED_HORIZON_PARAM);
         if (!updateId) return;
+        const org = params.get(LINKED_HORIZON_ORG_PARAM);
+        const workspace = org
+            ? openLinkedWorkspace(org, "The update belongs to this workspace.")
+            : "here";
+        if (workspace === "unknown") return;
         linkedHorizonHandled.current = true;
-        const draft = params.get(LINKED_HORIZON_DRAFT_PARAM);
+        if (workspace === "switched") return;
+        const prompt = horizonDraftPrompt(params.get(LINKED_HORIZON_DRAFT_PARAM));
         params.delete(LINKED_HORIZON_PARAM);
+        params.delete(LINKED_HORIZON_ORG_PARAM);
         params.delete(LINKED_HORIZON_DRAFT_PARAM);
         const search = params.toString();
         window.history.replaceState(
@@ -1057,21 +1089,11 @@ export function AssistantChatColumn({
             `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
         );
         getHorizonUpdate(updateId).then(
-            (update) => {
-                const prompt = horizonDraftPrompt(update, draft);
-                const suggest = () => {
-                    if (chatInputRef.current?.suggest(prompt) !== false) return;
-                    // Something was typed while the update loaded.
-                    notifyPartialFailure(
-                        "The draft request wasn't added, to keep what you typed. Send or clear your message, then try again.",
-                        { action: "add the draft request", onRetry: suggest },
-                    );
-                };
-                suggest();
-            },
-            (error) => notifyError(error, { action: "open the update" }),
+            (update) =>
+                input.startHorizon({ id: update.id, title: update.title }, prompt),
+            (error) => notifyError(error, { action: "attach the update" }),
         );
-    }, [paneId, canWrite, chatLoading]);
+    }, [paneId, canWrite, chatLoading, openLinkedWorkspace]);
 
     // "Assistant" on an intake request opens a new chat with
     // `?intake=`: its pill and a suggested prompt wait in the composer, and
@@ -1080,11 +1102,6 @@ export function AssistantChatColumn({
     // request only in its own, so a link opened elsewhere switches to the
     // request's workspace first; the page that opens there attaches it.
     const linkedIntakeHandled = useRef(false);
-    const {
-        workspaceId: activeWorkspaceId,
-        organizations,
-        setWorkspace,
-    } = useWorkspace();
     useEffect(() => {
         const input = chatInputRef.current;
         if (paneId !== "primary" || linkedIntakeHandled.current) return;
@@ -1093,27 +1110,13 @@ export function AssistantChatColumn({
         const requestId = params.get(LINKED_INTAKE_PARAM);
         const org = params.get(LINKED_INTAKE_ORG_PARAM);
         if (!requestId || !org) return;
-        if (activeWorkspaceId !== null && activeWorkspaceId !== org) {
-            const name =
-                org === PERSONAL_WORKSPACE
-                    ? PERSONAL_WORKSPACE_LABEL
-                    : organizations?.find((candidate) => candidate.id === org)
-                          ?.name;
-            // Which organizations are theirs isn't known yet: wait for it.
-            if (name === undefined && organizations === null) return;
-            if (name !== undefined) {
-                linkedIntakeHandled.current = true;
-                setWorkspace(org);
-                notifyWorkspaceSwitched(
-                    name,
-                    "The intake request belongs to this workspace.",
-                );
-                return;
-            }
-            // Not one of theirs: reading the request below is refused, and
-            // says so, so no pill is attached.
-        }
+        const workspace = openLinkedWorkspace(
+            org,
+            "The intake request belongs to this workspace.",
+        );
+        if (workspace === "unknown") return;
         linkedIntakeHandled.current = true;
+        if (workspace === "switched") return;
         params.delete(LINKED_INTAKE_PARAM);
         params.delete(LINKED_INTAKE_ORG_PARAM);
         const search = params.toString();
@@ -1135,9 +1138,7 @@ export function AssistantChatColumn({
         paneId,
         canWrite,
         chatLoading,
-        activeWorkspaceId,
-        organizations,
-        setWorkspace,
+        openLinkedWorkspace,
     ]);
 
     // The panel keeps what it is handed, so hand it a stable way to reach
@@ -1294,6 +1295,7 @@ export function AssistantChatColumn({
                                                         skill={msg.skill}
                                                         playbook={msg.playbook}
                                                         intake={msg.intake}
+                                                        horizon={msg.horizon}
                                                         onSkillClick={(clicked) => {
                                                             setSkillModalInitialId(
                                                                 clicked.id,

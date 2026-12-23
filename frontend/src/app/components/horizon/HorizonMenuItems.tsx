@@ -59,8 +59,8 @@ export function UpdateMenuItems({
 }) {
   const router = useRouter();
   const single = updates.length === 1 ? updates[0] : null;
-  const draft = (id: string, kind: HorizonDraft) =>
-    router.push(assistantPathWithHorizon(id, kind));
+  const draft = (update: HorizonUpdate, kind: HorizonDraft) =>
+    router.push(assistantPathWithHorizon(update, kind));
   // Each change is offered for the rows it would change.
   const change = (
     affected: HorizonUpdate[],
@@ -88,16 +88,14 @@ export function UpdateMenuItems({
           <Item
             label="Draft client alert"
             close={close}
-            act={() => draft(single.id, "client_alert")}
+            act={() => draft(single, "client_alert")}
           />
           <Item
             label="Draft internal update"
             close={close}
-            act={() => draft(single.id, "internal_update")}
+            act={() => draft(single, "internal_update")}
           />
-          {single.scan_id && (
-            <Item label="Share" close={close} act={() => onShare(single)} />
-          )}
+          <Item label="Share" close={close} act={() => onShare(single)} />
         </>
       )}
       <DropdownSeparator />
@@ -145,13 +143,11 @@ export function UpdateMenuItems({
 export function ScanMenuItems({
   scans,
   actions,
-  onEdit,
   close,
   onDeselect,
 }: MenuProps & {
   scans: HorizonScan[];
   actions: ScanActions;
-  onEdit: (scan: HorizonScan) => void;
 }) {
   const router = useRouter();
   const single = scans.length === 1 ? scans[0] : null;
@@ -170,9 +166,6 @@ export function ScanMenuItems({
           close={close}
           act={() => router.push(horizonScanHref(single.id))}
         />
-      )}
-      {single?.can_manage && (
-        <Item label="Edit" close={close} act={() => onEdit(single)} />
       )}
       {(single ? active : runnable).length > 0 && (
         <Item

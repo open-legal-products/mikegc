@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HorizonScan, HorizonUpdate } from "@mike/contracts";
@@ -31,6 +31,7 @@ const api = vi.hoisted(() => ({
 }));
 const push = vi.hoisted(() => vi.fn());
 const notifyError = vi.hoisted(() => vi.fn());
+const notifyInfo = vi.hoisted(() => vi.fn());
 const notifyPartialFailure = vi.hoisted(() => vi.fn());
 const useItemWorkspace = vi.hoisted(() => vi.fn());
 vi.mock("@/app/lib/mikeApi", async (original) => ({
@@ -40,6 +41,7 @@ vi.mock("@/app/lib/mikeApi", async (original) => ({
 vi.mock("@/app/lib/userFacingError", async (original) => ({
   ...(await original<typeof import("@/app/lib/userFacingError")>()),
   notifyError,
+  notifyInfo,
   notifyPartialFailure,
 }));
 // The address is the window's own: a push or replace moves it, and what reads
@@ -566,8 +568,7 @@ describe("sharing an update", () => {
     expect(await screen.findByText("Sent to me")).toBeInTheDocument();
     expect(screen.getByTitle("Shared by Ann Lee")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Actions for Sent/ }));
-    expect(await screen.findByRole("menuitem", { name: "Save" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+    expect(await screen.findByRole("menuitem", { name: "Share" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Filter by scan" }));
     await user.click(await screen.findByRole("menuitem", { name: "Shared with me" }));
@@ -578,6 +579,16 @@ describe("sharing an update", () => {
         expect.anything(),
       ),
     );
+  });
+
+  it("is shared on by someone it was shared with", async () => {
+    api.getHorizonUpdate.mockResolvedValue(received);
+    const user = userEvent.setup();
+    render(<HorizonUpdatePage updateId="update-9" />);
+    await user.click(await screen.findByRole("button", { name: "Share" }));
+    await user.type(await screen.findByPlaceholderText("Search members…"), "ben");
+    await user.click(await screen.findByRole("option", { name: /Ben Okoro/ }));
+    expect(api.shareHorizonUpdate).toHaveBeenCalledExactlyOnceWith("update-9", "ben@acme.example");
   });
 
   it("filters by what shared updates are about", async () => {
@@ -613,7 +624,6 @@ describe("sharing an update", () => {
     expect(await screen.findByRole("heading", { name: "Sent to me" })).toBeInTheDocument();
     expect(screen.getByText("Ann Lee")).toBeInTheDocument();
     expect(screen.queryByText("Found by")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
     expect(api.getHorizonScan).not.toHaveBeenCalled();
     expect(useItemWorkspace).toHaveBeenLastCalledWith("update-9", "org-1");
   });
@@ -799,7 +809,7 @@ describe("an update's page", () => {
 
     await user.click(screen.getByRole("button", { name: "Draft" }));
     await user.click(await screen.findByRole("menuitem", { name: "Client alert" }));
-    expect(push).toHaveBeenCalledWith("/assistant?horizon=update-1&draft=client_alert");
+    expect(push).toHaveBeenCalledWith("/assistant?horizon=update-1&horizon_org=org-1&draft=client_alert");
   });
 
   it("saves and dismisses it, and stays unread once marked so", async () => {
@@ -868,6 +878,7 @@ describe("a scan's page", () => {
     render(<HorizonScanPage scanId="scan-1" />);
     expect(await screen.findByText("Rules on children's data")).toBeInTheDocument();
     expect(screen.getByText(/4 new pages checked, 1 update added/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Children's data");
     expect(screen.getByRole("link", { name: "ICO" })).toHaveAttribute("href", "https://ico.org.uk/news");
     expect(await screen.findByRole("link", { name: /New children's code/ })).toHaveAttribute(
       "href",
@@ -900,15 +911,75 @@ describe("a scan's page", () => {
     }
   });
 
-  it("runs, edits and deletes it", async () => {
+  it("changes its settings in place, sending only what changed", async () => {
+    const user = userEvent.setup();
+    render(<HorizonScanPage scanId="scan-1" />);
+    const name = await screen.findByLabelText("Scan name");
+    expect(name).toHaveValue("Children's data");
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    await user.type(name, " in the UK ");
+    await user.type(screen.getByLabelText("Topics"), ", Online safety");
+    // The old settings can't be run while new ones are on screen.
+    expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
+    api.updateHorizonScan.mockRejectedValueOnce(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(notifyError).toHaveBeenCalled());
+    expect(name).toHaveValue("Children's data in the UK ");
+
+    const changes = { name: "Children's data in the UK", topics: ["Children's data", "Online safety"] };
+    api.updateHorizonScan.mockResolvedValue({ ...scan, ...changes });
+    api.getHorizonScan.mockResolvedValue({ ...scan, ...changes });
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("button", { name: "Run now" })).toBeInTheDocument();
+    expect(api.updateHorizonScan).toHaveBeenLastCalledWith("scan-1", changes);
+    expect(name).toHaveValue("Children's data in the UK");
+  });
+
+  it("holds the page until changes are saved or discarded", async () => {
+    const user = userEvent.setup();
+    render(<HorizonScanPage scanId="scan-1" />);
+    const intent = await screen.findByLabelText("What it watches for");
+    await user.type(intent, ", and teenagers");
+    push.mockClear();
+    await user.click(screen.getByRole("button", { name: "Horizon Scanning" }));
+    expect(push).not.toHaveBeenCalled();
+    expect(notifyInfo).toHaveBeenLastCalledWith("Save or discard your changes to the scan first.");
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(intent).toHaveValue("Rules on children's data");
+    await user.click(screen.getByRole("button", { name: "Horizon Scanning" }));
+    expect(push).toHaveBeenCalledWith("/horizon?tab=scans");
+  });
+
+  it("won't save a scan with no name or nothing to watch", async () => {
+    const user = userEvent.setup();
+    render(<HorizonScanPage scanId="scan-1" />);
+    const name = await screen.findByLabelText("Scan name");
+    api.updateHorizonScan.mockClear();
+    await user.clear(name);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(notifyInfo).toHaveBeenLastCalledWith("Give the scan a name first.");
+    await user.type(name, "Privacy");
+    await user.clear(screen.getByLabelText("Topics"));
+    await user.click(screen.getByRole("button", { name: "Remove ICO" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(notifyInfo).toHaveBeenLastCalledWith("Add a source or a topic first.");
+    expect(api.updateHorizonScan).not.toHaveBeenCalled();
+  });
+
+  it("leaves who can see it to its creator", async () => {
+    api.getHorizonScan.mockResolvedValue({ ...scan, visibility: "organization", is_creator: false });
+    render(<HorizonScanPage scanId="scan-1" />);
+    expect(await screen.findByLabelText("Scan name")).toBeEnabled();
+    const access = screen.getByRole("group", { name: "Organisational Access" });
+    for (const choice of within(access).getAllByRole("button")) expect(choice).toBeDisabled();
+  });
+
+  it("runs and deletes it", async () => {
     const user = userEvent.setup();
     api.runHorizonScan.mockResolvedValue({ ...scan, run_state: "queued" });
     api.deleteHorizonScan.mockResolvedValue(undefined);
     render(<HorizonScanPage scanId="scan-1" />);
-    await user.click(await screen.findByRole("button", { name: "Edit scan" }));
-    expect(await screen.findByLabelText("Scan name")).toHaveValue("Children's data");
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await user.click(screen.getByRole("button", { name: "Run now" }));
+    await user.click(await screen.findByRole("button", { name: "Run now" }));
     expect(await screen.findByText("Starting")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run now" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Scan actions" }));
@@ -924,8 +995,9 @@ describe("a scan's page", () => {
     });
     render(<HorizonScanPage scanId="scan-1" />);
     expect(await screen.findByText("Rules on children's data")).toBeInTheDocument();
-    for (const name of ["Run now", "Edit scan", "Scan actions"])
+    for (const name of ["Run now", "Scan actions"])
       expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
 

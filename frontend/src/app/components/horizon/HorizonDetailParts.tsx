@@ -11,7 +11,11 @@ import { RELEVANCE_DOT_CLASS, RELEVANCE_LABELS } from "./horizonLabels";
 export const HORIZON_LINK_CLASS =
   "rounded text-blue-600 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40";
 
-/** One named fact in a page's details panel. */
+/** Facts side by side, wrapping to fit. */
+export const HORIZON_FACT_ROW_CLASS =
+  "grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-4 px-5 py-4";
+
+/** One named fact about a scan or an update. */
 export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
@@ -89,32 +93,36 @@ export function DetailProblem({
   );
 }
 
-/** Matches the loaded pages: details beside a card of sections. */
-export function DetailSkeleton({
-  noun,
-  titled = false,
-}: {
-  noun: "scan" | "update";
-  /** Whether the page has a title above its card. */
-  titled?: boolean;
-}) {
+/** Matches the loaded pages: a scan's one column, or an update beside its details. */
+export function DetailSkeleton({ noun }: { noun: "scan" | "update" }) {
+  const facts = (widths: string[]) =>
+    widths.map((width, index) => (
+      <div key={index} className="space-y-2">
+        <SkeletonLine className="w-16" />
+        <SkeletonLine className={width} />
+      </div>
+    ));
   return (
     <DetailColumns
-      title={titled ? <SkeletonLine className="h-7 w-2/3 rounded-lg" /> : undefined}
+      title={<SkeletonLine className="h-7 w-2/3 rounded-lg" />}
       details={
-        <div className="space-y-4 px-5 py-4" aria-hidden="true">
-          {["w-20", "w-24", "w-32", "w-28", "w-24", "w-36"].map((width, index) => (
-            <div key={index} className="space-y-2">
-              <SkeletonLine className="w-16" />
-              <SkeletonLine className={width} />
-            </div>
-          ))}
-        </div>
+        noun === "update" ? (
+          <div className="space-y-4 px-5 py-4" aria-hidden="true">
+            {facts(["w-20", "w-24", "w-32", "w-28", "w-24", "w-36"])}
+          </div>
+        ) : undefined
       }
     >
       <span role="status" className="sr-only">
         Loading {noun}…
       </span>
+      {noun === "scan" && (
+        <div aria-hidden="true">
+          <GlassCardUI>
+            <div className={HORIZON_FACT_ROW_CLASS}>{facts(["w-20", "w-24", "w-32"])}</div>
+          </GlassCardUI>
+        </div>
+      )}
       <div aria-hidden="true">
         <GlassCardUI>
           {["w-24", "w-28", "w-32"].map((width) => (

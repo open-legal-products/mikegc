@@ -280,9 +280,9 @@ describe("sharing one update", () => {
     expect(await feed(ORG, { offset: 50 })).toMatchObject({ data: { shared_terms: null } });
   });
 
-  it("is for the scan's creator alone", async () => {
+  it("is for people who can open it", async () => {
     await share("ann", "ben@firm.example");
-    for (const userId of ["ben", "olu", "eve"]) {
+    for (const userId of ["olu", "eve"]) {
       expect(kind(await share(userId, "olu@firm.example"))).toBe("not_found");
       expect(kind(await listHorizonUpdatePeople(memory.db, { userId, updateId: U_PRIVATE }))).toBe("not_found");
       expect(
@@ -290,6 +290,36 @@ describe("sharing one update", () => {
       ).toBe("not_found");
     }
     expect(memory.rows("horizon_update_shares")).toHaveLength(1);
+  });
+
+  it("can be shared on, each person seeing and taking back only their own shares", async () => {
+    await share("ann", "ben@firm.example");
+    expect(await share("ben", "olu@firm.example")).toMatchObject({
+      data: { owner: { user_id: "ann" }, members: [{ user_id: "olu" }] },
+    });
+    // It came from Ben, whoever's scan it is.
+    expect(await open("olu")).toMatchObject({ data: { shared_by: "ben", scan_id: null } });
+    expect(await share("olu", "ben@firm.example")).toMatchObject({
+      kind: "validation", detail: "ben@firm.example can already open this update.",
+    });
+    expect(kind(await share("olu", "ann@firm.example"))).toBe("validation");
+    expect(kind(await share("ben", "eve@firm.example"))).toBe("validation");
+    const remove = (userId: string, personId: string) =>
+      unshareHorizonUpdate(memory.db, { userId, updateId: U_PRIVATE, personId });
+    await remove("olu", "ben");
+    expect(kind(await open("ben"))).toBe("ok");
+    // The creator sees everyone, and can remove anyone.
+    expect(await listHorizonUpdatePeople(memory.db, { userId: "ann", updateId: U_PRIVATE })).toMatchObject({
+      data: { members: [{ user_id: "ben" }, { user_id: "olu" }] },
+    });
+    expect(await remove("ann", "olu")).toMatchObject({ data: { members: [{ user_id: "ben" }] } });
+    expect(kind(await open("olu"))).toBe("not_found");
+  });
+
+  it("reads a share from before its sharer was kept as the creator's", async () => {
+    await share("ann", "ben@firm.example");
+    memory.rows("horizon_update_shares")[0]!.shared_by = null;
+    expect(await open("ben")).toMatchObject({ data: { shared_by: "ann" } });
   });
 
   it("keeps an organization's updates inside it", async () => {

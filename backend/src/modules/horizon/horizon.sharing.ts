@@ -1,5 +1,6 @@
 // Sharing one update with people who can't see the scan that found it. They can
-// read it and mark it for themselves; they learn nothing of the scan.
+// read it, mark it for themselves and share it on; they learn nothing of what
+// the scan is asked to look for.
 import { z } from "zod";
 import type { HorizonSharedTerms, HorizonUpdatePeople } from "@mike/contracts";
 import { getOrgRoleOrThrow } from "../../lib/access";
@@ -12,26 +13,34 @@ import { dbFailure, type ScanRow } from "./horizon.shared";
 
 type UpdateArgs = { userId: string; updateId: string };
 
-/** Which of these updates were shared with the caller. */
+/** Which of these updates were shared with the caller, and by whom where it is known. */
 export async function sharedAmong(
   db: Db,
   userId: string,
   updateIds: string[],
-): Promise<Set<string>> {
-  if (!updateIds.length) return new Set();
+): Promise<Map<string, string | null>> {
+  if (!updateIds.length) return new Map();
   const { data, error } = await db
     .from("horizon_update_shares")
-    .select("update_id, org_id")
+    .select("update_id, org_id, shared_by")
     .eq("user_id", userId)
     .in("update_id", updateIds);
   if (error) throw dbFailure(error, "horizon.shares.read");
-  const shares = (data ?? []) as { update_id: string; org_id: string | null }[];
+  const shares = (data ?? []) as {
+    update_id: string;
+    org_id: string | null;
+    shared_by: string | null;
+  }[];
   // Membership is asked for again: a deleted organization keeps its members,
   // and their shares, until it is purged, but opens to nobody.
   const open = new Set<string | null>([null]);
   for (const orgId of new Set(shares.map((share) => share.org_id)))
     if (orgId && (await getOrgRoleOrThrow(userId, orgId, db))) open.add(orgId);
-  return new Set(shares.filter((share) => open.has(share.org_id)).map((share) => share.update_id));
+  return new Map(
+    shares
+      .filter((share) => open.has(share.org_id))
+      .map((share) => [share.update_id, share.shared_by ?? null]),
+  );
 }
 
 /**
@@ -58,12 +67,18 @@ export async function loadSharedTerms(
   };
 }
 
+type Shareable = {
+  scan: Pick<ScanRow, "user_id" | "org_id">;
+  /** The caller, when the update was only shared with them. */
+  recipient: string | null;
+};
+
 /**
- * The private scan behind an update, for the one person who can see it: its
- * creator, who alone shares what it finds. Everyone in the organization can
- * already open a public scan's updates.
+ * The private scan behind an update, for whoever can share it: its creator,
+ * and the people it was shared with. Everyone in the organization can already
+ * open a public scan's updates.
  */
-async function shareableScan(db: Db, args: UpdateArgs): Promise<ServiceResult<ScanRow>> {
+async function shareable(db: Db, args: UpdateArgs): Promise<ServiceResult<Shareable>> {
   const { data, error } = await db
     .from("horizon_updates")
     .select("scan_id")
@@ -71,23 +86,40 @@ async function shareableScan(db: Db, args: UpdateArgs): Promise<ServiceResult<Sc
     .maybeSingle();
   if (error) throw dbFailure(error, "horizon.update.read");
   const scanId = (data as { scan_id: string } | null)?.scan_id;
-  const access = scanId ? await loadScanAccess(db, args.userId, scanId) : null;
-  if (!access) return failure("not_found", "Update not found.");
-  if (access.row.visibility === "organization")
+  if (!scanId) return failure("not_found", "Update not found.");
+  const access = await loadScanAccess(db, args.userId, scanId);
+  if (access?.row.visibility === "organization")
     return failure("conflict", "Everyone in the organization can already open this update.");
-  return ok(access.row);
+  if (access) return ok({ scan: access.row, recipient: null });
+  if (!(await sharedAmong(db, args.userId, [args.updateId])).has(args.updateId))
+    return failure("not_found", "Update not found.");
+  return ok({ scan: await loadScanOwner(db, scanId), recipient: args.userId });
 }
 
+export async function loadScanOwner(
+  db: Db,
+  scanId: string,
+): Promise<Pick<ScanRow, "user_id" | "org_id">> {
+  const { data, error } = await db
+    .from("horizon_scans")
+    .select("user_id, org_id")
+    .eq("id", scanId)
+    .single();
+  if (error) throw dbFailure(error, "horizon.scan.read");
+  return data as { user_id: string; org_id: string | null };
+}
+
+/** Who can read an update: everyone, for its creator; else those the caller shared it with. */
 async function loadPeople(
   db: Db,
   updateId: string,
-  scan: ScanRow,
+  { scan, recipient }: Shareable,
 ): Promise<HorizonUpdatePeople> {
-  const { data, error } = await db
-    .from("horizon_update_shares")
-    .select("user_id")
-    .eq("update_id", updateId)
-    .order("created_at", { ascending: true });
+  const all = db.from("horizon_update_shares").select("user_id").eq("update_id", updateId);
+  const { data, error } = await (recipient ? all.eq("shared_by", recipient) : all).order(
+    "created_at",
+    { ascending: true },
+  );
   if (error) throw dbFailure(error, "horizon.shares.read");
   const shares = (data ?? []) as { user_id: string }[];
   const profiles = await loadCreatorProfiles(db, [scan, ...shares]);
@@ -112,11 +144,23 @@ export async function listHorizonUpdatePeople(
   args: UpdateArgs,
 ): Promise<ServiceResult<HorizonUpdatePeople>> {
   try {
-    const scan = await shareableScan(db, args);
-    return scan.ok ? ok(await loadPeople(db, args.updateId, scan.data)) : scan;
+    const found = await shareable(db, args);
+    return found.ok ? ok(await loadPeople(db, args.updateId, found.data)) : found;
   } catch (error) {
     return internalFailure(error);
   }
+}
+
+async function canOpen(db: Db, updateId: string, personId: string, { scan }: Shareable) {
+  if (personId === scan.user_id) return true;
+  const { data, error } = await db
+    .from("horizon_update_shares")
+    .select("user_id")
+    .eq("update_id", updateId)
+    .eq("user_id", personId)
+    .maybeSingle();
+  if (error) throw dbFailure(error, "horizon.shares.read");
+  return !!data;
 }
 
 const shareBody = z.object({ email: z.string().trim().toLowerCase().pipe(z.email()) });
@@ -130,24 +174,33 @@ export async function shareHorizonUpdate(
   if (!parsed.success) return failure("validation", "A valid email address is required");
   const { email } = parsed.data;
   try {
-    const scan = await shareableScan(db, args);
-    if (!scan.ok) return scan;
-    const recipient = await findProfileUserByEmail(db, email);
-    if (!recipient)
+    const found = await shareable(db, args);
+    if (!found.ok) return found;
+    const person = await findProfileUserByEmail(db, email);
+    if (!person)
       return failure("validation", `${email} does not belong to a Mike user.`);
-    if (recipient.id === args.userId)
+    if (person.id === args.userId)
       return failure("validation", "You cannot share this with yourself.");
-    const orgId = scan.data.org_id;
-    if (orgId && !(await getOrgRoleOrThrow(recipient.id, orgId, db)))
+    const orgId = found.data.scan.org_id;
+    if (orgId && !(await getOrgRoleOrThrow(person.id, orgId, db)))
       return failure("validation", `${email} is not a member of this organization.`);
+    // Someone it was shared with isn't told of the others, so adding one of
+    // them would seem to do nothing.
+    if (found.data.recipient && (await canOpen(db, args.updateId, person.id, found.data)))
+      return failure("validation", `${email} can already open this update.`);
     const { error } = await db
       .from("horizon_update_shares")
       .upsert(
-        { update_id: args.updateId, user_id: recipient.id, org_id: orgId },
+        {
+          update_id: args.updateId,
+          user_id: person.id,
+          org_id: orgId,
+          shared_by: args.userId,
+        },
         { onConflict: "update_id,user_id", ignoreDuplicates: true },
       );
     if (error) throw dbFailure(error, "horizon.share.write");
-    return ok(await loadPeople(db, args.updateId, scan.data));
+    return ok(await loadPeople(db, args.updateId, found.data));
   } catch (error) {
     return internalFailure(error);
   }
@@ -158,15 +211,18 @@ export async function unshareHorizonUpdate(
   args: UpdateArgs & { personId: string },
 ): Promise<ServiceResult<HorizonUpdatePeople>> {
   try {
-    const scan = await shareableScan(db, args);
-    if (!scan.ok) return scan;
-    const { error } = await db
+    const found = await shareable(db, args);
+    if (!found.ok) return found;
+    const share = db
       .from("horizon_update_shares")
       .delete()
       .eq("update_id", args.updateId)
       .eq("user_id", args.personId);
+    // Only its creator takes back what someone else shared.
+    const { recipient } = found.data;
+    const { error } = await (recipient ? share.eq("shared_by", recipient) : share);
     if (error) throw dbFailure(error, "horizon.share.delete");
-    return ok(await loadPeople(db, args.updateId, scan.data));
+    return ok(await loadPeople(db, args.updateId, found.data));
   } catch (error) {
     return internalFailure(error);
   }

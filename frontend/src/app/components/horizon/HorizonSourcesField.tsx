@@ -31,10 +31,13 @@ export function HorizonSourcesField({
   value,
   onChange,
   disabled,
+  flat = false,
 }: {
   value: HorizonSource[];
   onChange: (value: HorizonSource[]) => void;
   disabled: boolean;
+  /** A flat grey input, for a page's white card. */
+  flat?: boolean;
 }) {
   const id = useId();
   const errorId = useId();
@@ -82,7 +85,11 @@ export function HorizonSourcesField({
       {!disabled && (
         <div className="flex flex-wrap items-center gap-2">
           <div
-            className={`flex min-w-0 flex-[1_1_14rem] items-center overflow-hidden rounded-xl ${LIQUID_GLASS_SUBTLE_CLASS} transition-colors focus-within:ring-2 focus-within:ring-blue-500/40 focus-within:ring-offset-2`}
+            className={`flex min-w-0 flex-[1_1_14rem] items-center overflow-hidden transition-colors focus-within:ring-2 ${
+              flat
+                ? "rounded-lg bg-gray-100 focus-within:ring-gray-300/45"
+                : `rounded-xl ${LIQUID_GLASS_SUBTLE_CLASS} focus-within:ring-blue-500/40 focus-within:ring-offset-2`
+            }`}
           >
             <input
               id={id}

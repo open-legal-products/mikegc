@@ -21,7 +21,8 @@ export function HorizonShareModal({
   onClose,
 }: {
   update: HorizonUpdate;
-  scan: HorizonScan;
+  /** The scan that found it, or null for someone it was only shared with. */
+  scan: HorizonScan | null;
   onClose: () => void;
 }) {
   const { user } = useAuth();
@@ -34,7 +35,7 @@ export function HorizonShareModal({
 
   // An update's title is a sentence, too long to sit beside these.
   const breadcrumb = ["Horizon Scanning", "Share"];
-  if (scan.visibility === "organization")
+  if (scan?.visibility === "organization")
     return (
       <Modal
         open
@@ -79,7 +80,8 @@ export function HorizonShareModal({
         visibility: "private",
         resourceNoun: "update",
         viewOnly: true,
-        // Only its creator sees a private scan, and so reaches this.
+        // Its creator, and anyone it was shared with, who sees and can remove
+        // only the people they shared it with themselves.
         canManage: true,
         onGrant: async (email) => setPeople(await shareHorizonUpdate(update.id, email)),
         onRevoke: async (email) => {

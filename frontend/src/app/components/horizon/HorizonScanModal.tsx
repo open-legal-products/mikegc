@@ -2,19 +2,14 @@
 
 import { useId, useState } from "react";
 import { Loader2 } from "lucide-react";
-import type { HorizonFrequency, HorizonScan, HorizonScanInput } from "@mike/contracts";
-import { ToggleSwitchUI } from "@mike/ui";
+import type { HorizonScan, HorizonScanInput } from "@mike/contracts";
 import { AccessVisibilityField } from "@/app/components/modals/AccessVisibilityField";
 import { Modal } from "@/app/components/modals/Modal";
-import { ModalSelect } from "@/app/components/modals/ModalSelect";
 import { ModalTextarea } from "@/app/components/modals/ModalTextarea";
-import { PlaybookListField } from "@/app/components/playbooks/PlaybookListField";
 import { FieldLabel, FormTextInput } from "@/app/components/ui/form-field";
-import { JURISDICTION_OPTIONS } from "@/app/lib/jurisdictionOptions";
-import { createHorizonScan, proposeHorizonScan, updateHorizonScan } from "@/app/lib/mikeApi";
+import { createHorizonScan, proposeHorizonScan } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
-import { HorizonSourcesField } from "./HorizonSourcesField";
-import { FREQUENCY_LABELS } from "./horizonLabels";
+import { HorizonScanFields, nothingToWatch } from "./HorizonScanFields";
 
 const EMPTY: HorizonScanInput = {
   name: "",
@@ -26,35 +21,17 @@ const EMPTY: HorizonScanInput = {
   search_web: true,
   frequency: "daily",
 };
-const FREQUENCIES = Object.entries(FREQUENCY_LABELS).map(([value, label]) => ({
-  value,
-  label,
-}));
-
-const inputOf = (scan: HorizonScan): HorizonScanInput => ({
-  name: scan.name,
-  intent: scan.intent,
-  jurisdictions: scan.jurisdictions,
-  topics: scan.topics,
-  industries: scan.industries,
-  sources: scan.sources,
-  search_web: scan.search_web,
-  frequency: scan.frequency,
-});
 
 /**
- * Sets a scan up, or changes one. A new scan starts from a description, which
+ * Sets a scan up; one that exists is changed on its own page. It starts from a description, which
  * drafts the settings; nothing is saved until the person has seen them.
  */
 export function HorizonScanModal({
-  scan,
   orgId,
   organizationName,
   onClose,
   onSaved,
 }: {
-  /** The scan to change, or null for a new one. */
-  scan: HorizonScan | null;
   orgId: string | null;
   organizationName: string | null;
   onClose: () => void;
@@ -62,19 +39,16 @@ export function HorizonScanModal({
 }) {
   const describeId = useId();
   const nameId = useId();
-  const intentId = useId();
-  const frequencyId = useId();
-  const [step, setStep] = useState<"describe" | "settings">(scan ? "settings" : "describe");
+  const [step, setStep] = useState<"describe" | "settings">("describe");
   const [description, setDescription] = useState("");
-  const [value, setValue] = useState(scan ? inputOf(scan) : EMPTY);
-  const [visibility, setVisibility] = useState(scan?.visibility ?? "private");
+  const [value, setValue] = useState(EMPTY);
+  const [visibility, setVisibility] = useState<HorizonScan["visibility"]>("private");
   const [busy, setBusy] = useState(false);
   /** They tried to save a scan with nothing to watch. */
   const [warned, setWarned] = useState(false);
   const change = (patch: Partial<HorizonScanInput>) =>
     setValue((current) => ({ ...current, ...patch }));
-  const watchesSomething =
-    value.sources.length > 0 || (value.search_web && value.topics.length > 0);
+  const missing = nothingToWatch(value);
   const ready = !!value.name.trim() && !!value.intent.trim();
   const spinner = busy ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined;
 
@@ -96,19 +70,11 @@ export function HorizonScanModal({
     });
   const save = () => {
     if (!ready) return;
-    setWarned(!watchesSomething);
-    if (!watchesSomething) return;
-    return attempt(scan ? "save the scan" : "create the scan", async () => {
+    setWarned(!!missing);
+    if (missing) return;
+    return attempt("create the scan", async () => {
       const input = { ...value, name: value.name.trim(), intent: value.intent.trim() };
-      onSaved(
-        scan
-          ? await updateHorizonScan(scan.id, {
-              ...input,
-              // Only its creator decides who sees it.
-              ...(scan.is_creator && scan.org_id ? { visibility } : {}),
-            })
-          : await createHorizonScan({ ...input, org_id: orgId, visibility }),
-      );
+      onSaved(await createHorizonScan({ ...input, org_id: orgId, visibility }));
     });
   };
 
@@ -164,32 +130,22 @@ export function HorizonScanModal({
     <Modal
       open
       onClose={() => !busy && onClose()}
-      breadcrumbs={["Horizon Scanning", scan ? scan.name : "New scan"]}
-      backAction={
-        scan
-          ? undefined
-          : { label: "Back", disabled: busy, onClick: () => setStep("describe") }
-      }
+      breadcrumbs={["Horizon Scanning", "New scan"]}
+      backAction={{ label: "Back", disabled: busy, onClick: () => setStep("describe") }}
       footerStatus={
-        warned && !watchesSomething ? (
+        warned && missing ? (
           <span role="alert" className="text-sm text-amber-700">
-            {value.search_web
-              ? "Add a source or a topic first."
-              : "Add a source first, or a topic with web search on."}
+            {missing}
           </span>
         ) : undefined
       }
       primaryAction={{
-        label: scan ? "Save" : "Create scan",
+        label: "Create scan",
         icon: spinner,
         disabled: busy || !ready,
         onClick: () => void save(),
       }}
-      cancelAction={
-        scan
-          ? { label: "Cancel", onClick: onClose, disabled: busy }
-          : false
-      }
+      cancelAction={false}
     >
       <form
         data-modal-scroll="vertical"
@@ -211,81 +167,14 @@ export function HorizonScanModal({
             onChange={(event) => change({ name: event.target.value })}
           />
         </div>
-        <div>
-          <FieldLabel htmlFor={intentId}>What it watches for</FieldLabel>
-          <ModalTextarea
-            id={intentId}
-            value={value.intent}
-            maxLength={2000}
-            disabled={busy}
-            placeholder="What would matter, and to whom"
-            onChange={(event) => change({ intent: event.target.value })}
-          />
-          <p className="mt-1.5 text-xs text-gray-500">
-            Each update&apos;s relevance is judged against this.
-          </p>
-        </div>
-        <PlaybookListField
-          label="Jurisdictions"
-          value={value.jurisdictions}
-          placeholder="United Kingdom, European Union"
-          options={JURISDICTION_OPTIONS}
-          disabled={busy}
-          onChange={(jurisdictions) => change({ jurisdictions })}
-        />
-        <PlaybookListField
-          label="Topics"
-          value={value.topics}
-          placeholder="Children's data, Online safety"
-          disabled={busy}
-          onChange={(topics) => change({ topics })}
-        />
-        <PlaybookListField
-          label="Industries"
-          value={value.industries}
-          placeholder="Consumer apps"
-          disabled={busy}
-          onChange={(industries) => change({ industries })}
-        />
-        <HorizonSourcesField
-          value={value.sources}
-          disabled={busy}
-          onChange={(sources) => change({ sources })}
-        />
-        <div>
-          <ToggleSwitchUI
-            checked={value.search_web}
-            disabled={busy}
-            onCheckedChange={(search_web) => change({ search_web })}
-          >
-            Also search the web
-          </ToggleSwitchUI>
-          <p className="mt-1.5 text-xs text-gray-500">
-            Searches use only the topics and jurisdictions above, so keep client names out
-            of them.
-          </p>
-        </div>
-        <div>
-          <FieldLabel htmlFor={frequencyId}>How often it runs</FieldLabel>
-          <ModalSelect
-            id={frequencyId}
-            value={value.frequency}
-            options={FREQUENCIES}
-            disabled={busy}
-            onChange={(frequency) => change({ frequency: frequency as HorizonFrequency })}
-          />
-          <p className="mt-1.5 text-xs text-gray-500">
-            Each run uses the API keys of the person who set the scan up, or the
-            organization&apos;s.
-          </p>
-        </div>
-        {(scan ? scan.org_id : orgId) && (
+        <HorizonScanFields value={value} disabled={busy} onChange={change} />
+        {orgId && (
           <AccessVisibilityField
             visibility={visibility}
             onChange={setVisibility}
             organizationName={organizationName}
             resourceNoun="scan"
-            disabled={busy || (!!scan && !scan.is_creator)}
+            disabled={busy}
           />
         )}
       </form>

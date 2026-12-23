@@ -89,7 +89,7 @@ function Horizon({ workspace }: { workspace: string }) {
   const [looks, setLooks] = useState(0);
   const [sharedTerms, setSharedTerms] = useState<HorizonSharedTerms | null>(null);
   /** The scan being edited, "new" for one being set up, or null. */
-  const [editing, setEditing] = useState<HorizonScan | "new" | null>(null);
+  const [creating, setCreating] = useState(false);
 
   const [sharing, setSharing] = useState<HorizonUpdate | null>(null);
 
@@ -203,7 +203,6 @@ function Horizon({ workspace }: { workspace: string }) {
             <ScanMenuItems
               scans={scanSelection.selected}
               actions={scanActions}
-              onEdit={setEditing}
               close={close}
               onDeselect={() => scanSelection.keep([])}
             />
@@ -224,7 +223,7 @@ function Horizon({ workspace }: { workspace: string }) {
             onChange: setSearch,
             placeholder: tab === "scans" ? "Search scans…" : "Search updates…",
           },
-          { type: "new", title: "New scan", onClick: () => setEditing("new") },
+          { type: "new", title: "New scan", onClick: () => setCreating(true) },
         ]}
       />
       <TableToolbar
@@ -253,7 +252,7 @@ function Horizon({ workspace }: { workspace: string }) {
             title="Follow legal change"
             description="Describe what matters to you or a client. A scan watches official sources and the web, and reports what is new, why it matters and where it says so."
             action={
-              <PillButtonUI tone="black" size="sm" onClick={() => setEditing("new")}>
+              <PillButtonUI tone="black" size="sm" onClick={() => setCreating(true)}>
                 Set up a scan
               </PillButtonUI>
             }
@@ -265,7 +264,6 @@ function Horizon({ workspace }: { workspace: string }) {
           inOrganization={orgId !== null}
           selection={scanSelection}
           actions={scanActions}
-          onEdit={setEditing}
         />
       ) : (
         <HorizonFeed
@@ -283,22 +281,21 @@ function Horizon({ workspace }: { workspace: string }) {
         />
       )}
       {scanActions.confirmation}
-      {sharing && sharedScan && (
+      {sharing && (sharedScan || !sharing.scan_id) && (
         <HorizonShareModal
           update={sharing}
-          scan={sharedScan}
+          scan={sharedScan ?? null}
           onClose={() => setSharing(null)}
         />
       )}
-      {editing && (
+      {creating && (
         <HorizonScanModal
-          scan={editing === "new" ? null : editing}
           orgId={orgId}
           organizationName={activeOrganization?.name ?? null}
-          onClose={() => setEditing(null)}
+          onClose={() => setCreating(false)}
           onSaved={(scan) => {
             changed(scan);
-            setEditing(null);
+            setCreating(false);
           }}
         />
       )}

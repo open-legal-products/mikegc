@@ -147,6 +147,7 @@ interface ServerMessage {
     skill?: { id: string; title: string } | null;
     playbook?: { id: string; title: string } | null;
     intake?: { id: string; title: string } | null;
+    horizon?: { id: string; title: string } | null;
     citations?: Citation[] | null;
     created_at: string;
 }
@@ -3154,6 +3155,7 @@ export async function getChat(chatId: string): Promise<ChatDetailOut> {
                 skill: m.skill ?? undefined,
                 playbook: m.playbook ?? undefined,
                 intake: m.intake ?? undefined,
+                horizon: m.horizon ?? undefined,
             };
         }
         const events = Array.isArray(m.content)
@@ -3360,6 +3362,8 @@ export async function streamChat(payload: {
         skill?: { id: string; title: string };
         /** An intake request's pill: it links the chat to the request. */
         intake?: { id: string; title: string };
+        /** A horizon update's pill: the assistant reads the update. */
+        horizon?: { id: string; title: string };
     }[];
     chat_id?: string;
     project_id?: string;

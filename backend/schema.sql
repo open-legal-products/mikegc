@@ -8619,6 +8619,10 @@ create table if not exists public.horizon_update_shares (
   -- The scan's organization; null for one in Personal.
   org_id uuid references public.organizations(id) on delete cascade,
   created_at timestamptz not null default now(),
+  -- Who shared it: the scan's creator, or someone it was shared with. Null for
+  -- a share from before this was kept, or whose sharer's account is gone;
+  -- either reads as the creator's.
+  shared_by uuid references auth.users(id) on delete set null,
   primary key (update_id, user_id),
   -- Leaving the organization ends the share.
   foreign key (org_id, user_id)
@@ -8628,6 +8632,8 @@ create index if not exists idx_horizon_update_shares_user
   on public.horizon_update_shares(user_id, org_id);
 create index if not exists idx_horizon_update_shares_org
   on public.horizon_update_shares(org_id);
+create index if not exists idx_horizon_update_shares_shared_by
+  on public.horizon_update_shares(shared_by);
 alter table public.horizon_update_shares enable row level security;
 
 revoke all on public.horizon_scans, public.horizon_updates,
@@ -8702,7 +8708,7 @@ grant execute on function public.horizon_scan_criteria_changed(), public.horizon
 -- A page of the feed: the updates of the scans the caller was found to have
 -- access to, and with p_shared the ones shared with them in one workspace.
 -- p_scan_ids is the access decision: modules/horizon resolves it first. An
--- update that is only shared says nothing about its scan but whose it is.
+-- update that is only shared says nothing about its scan.
 create or replace function public.horizon_feed(
   p_user_id uuid,
   p_scan_ids uuid[],
@@ -8732,11 +8738,11 @@ security definer
 set search_path = ''
 as $$
   with visible as (
-    select u.id, false as only_shared
+    select u.id, false as only_shared, null::uuid as shared_by
     from public.horizon_updates u
     where u.scan_id = any(p_scan_ids)
     union all
-    select h.update_id, true
+    select h.update_id, true, h.shared_by
     from public.horizon_update_shares h
     join public.horizon_updates u on u.id = h.update_id
     where p_shared and h.user_id = p_user_id
@@ -8749,7 +8755,7 @@ as $$
     case when v.only_shared then '' else u.relevance_reason end, u.impact, u.quote, u.published_on,
     u.key_date, u.key_date_label, u.basis, u.created_at,
     s.read_at, s.saved_at, s.dismissed_at,
-    case when v.only_shared then scan.user_id end
+    case when v.only_shared then coalesce(v.shared_by, scan.user_id) end
   from visible v
   join public.horizon_updates u on u.id = v.id
   join public.horizon_scans scan on scan.id = u.scan_id
@@ -12682,6 +12688,9 @@ create index if not exists chats_intake_request_idx
   on public.chats(intake_request_id) where intake_request_id is not null;
 -- The request a message's pill named, shown with the message.
 alter table public.chat_messages add column if not exists intake jsonb;
+-- The Horizon Scanning update a message's pill named, shown with the message
+-- and read by the assistant each turn.
+alter table public.chat_messages add column if not exists horizon jsonb;
 
 -- Whether a member may edit one of the organization's intake documents: it
 -- belongs to a request they can read that is neither resolved nor cancelled.
@@ -15745,5 +15754,7 @@ insert into public.schema_migrations (filename) values
   ('20261216_02_intake_upload_version_guard.sql'),
   ('20261222_01_horizon_scanning.sql'),
   ('20261223_01_horizon_feed_search.sql'),
-  ('20261223_02_horizon_scan_rules.sql')
+  ('20261223_02_horizon_scan_rules.sql'),
+  ('20261224_01_chat_horizon_updates.sql'),
+  ('20261224_02_horizon_share_onward.sql')
 on conflict (filename) do nothing;

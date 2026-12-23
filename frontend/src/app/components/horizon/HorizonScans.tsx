@@ -34,14 +34,12 @@ export function HorizonScans({
   inOrganization,
   selection,
   actions,
-  onEdit,
 }: {
   /** Those the search finds, or null until the first read. */
   scans: HorizonScan[] | null;
   inOrganization: boolean;
   selection: RowSelection<HorizonScan>;
   actions: ScanActions;
-  onEdit: (scan: HorizonScan) => void;
 }) {
   const router = useRouter();
   const open = (scan: HorizonScan) => router.push(horizonScanHref(scan.id));
@@ -49,7 +47,6 @@ export function HorizonScans({
     <ScanMenuItems
       scans={selection.targets(scan)}
       actions={actions}
-      onEdit={onEdit}
       close={close}
       onDeselect={selection.has(scan) ? () => selection.keep([]) : undefined}
     />

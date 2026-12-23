@@ -11,6 +11,7 @@ import {
   DropdownTrigger,
   GlassCardUI,
   HeaderButtonUI,
+  TextButtonUI,
 } from "@mike/ui";
 import { DetailColumns } from "@/app/components/shared/DetailColumns";
 import { PageHeader } from "@/app/components/shared/PageHeader";
@@ -103,7 +104,9 @@ function UpdatePage({ updateId }: { updateId: string }) {
     if (unread) void mark({ read: true }).catch(() => {});
   }, [update, unread, mark]);
 
-  const draft = (kind: HorizonDraft) => router.push(assistantPathWithHorizon(updateId, kind));
+  const draft = (kind: HorizonDraft) => {
+    if (update) router.push(assistantPathWithHorizon(update, kind));
+  };
   const saved = !!update?.saved_at;
   const dismissed = !!update?.dismissed_at;
 
@@ -147,30 +150,11 @@ function UpdatePage({ updateId }: { updateId: string }) {
               },
             ],
             [
-              !!scan && {
+              {
                 title: "Share",
                 label: "Share",
                 icon: <Users aria-hidden="true" className="h-3.5 w-3.5" />,
                 onClick: () => setSharing(true),
-              },
-              {
-                title: saved ? "Remove from saved" : "Save",
-                icon: (
-                  <Bookmark
-                    aria-hidden="true"
-                    className={`h-4 w-4 ${saved ? "fill-current" : ""}`}
-                  />
-                ),
-                onClick: () => change({ saved: !saved }),
-              },
-              {
-                title: unread ? "Mark as read" : "Mark as unread",
-                icon: unread ? (
-                  <MailOpen aria-hidden="true" className="h-4 w-4" />
-                ) : (
-                  <Mail aria-hidden="true" className="h-4 w-4" />
-                ),
-                onClick: () => change({ read: unread }),
               },
               {
                 title: dismissed ? "Move back to updates" : "Dismiss",
@@ -187,36 +171,55 @@ function UpdatePage({ updateId }: { updateId: string }) {
             <h1 className="font-serif text-2xl text-gray-900">{update.title}</h1>
           }
           details={
-            <Facts>
-              <Fact label="Relevance">
-                <Relevance value={update.relevance} />
-              </Fact>
-              <Fact label="Type">
-                <Tag>{KIND_LABELS[update.kind]}</Tag>
-              </Fact>
-              {update.jurisdiction && (
-                <Fact label="Jurisdiction">
-                  <Tag>{update.jurisdiction}</Tag>
+            <>
+              <div className="flex flex-col items-start gap-2.5 border-b border-gray-100 px-3 py-4">
+                <TextButtonUI size="sm" onClick={() => change({ saved: !saved })}>
+                  <Bookmark
+                    aria-hidden="true"
+                    className={`h-4 w-4 ${saved ? "fill-current" : ""}`}
+                  />
+                  {saved ? "Remove from saved" : "Save"}
+                </TextButtonUI>
+                <TextButtonUI size="sm" onClick={() => change({ read: unread })}>
+                  {unread ? (
+                    <MailOpen aria-hidden="true" className="h-4 w-4" />
+                  ) : (
+                    <Mail aria-hidden="true" className="h-4 w-4" />
+                  )}
+                  {unread ? "Mark as read" : "Mark as unread"}
+                </TextButtonUI>
+              </div>
+              <Facts>
+                <Fact label="Relevance">
+                  <Relevance value={update.relevance} />
                 </Fact>
-              )}
-              {update.topic && (
-                <Fact label="Topic">
-                  <Tag>{update.topic}</Tag>
+                <Fact label="Type">
+                  <Tag>{KIND_LABELS[update.kind]}</Tag>
                 </Fact>
-              )}
-              <Fact label="Published">
-                {update.published_on ? formatHorizonDay(update.published_on) : "No date given"}
-              </Fact>
-              {scan && (
-                <Fact label="Found by">
-                  <Link href={horizonScanHref(scan.id)} className={HORIZON_LINK_CLASS}>
-                    {scan.name}
-                  </Link>
+                {update.jurisdiction && (
+                  <Fact label="Jurisdiction">
+                    <Tag>{update.jurisdiction}</Tag>
+                  </Fact>
+                )}
+                {update.topic && (
+                  <Fact label="Topic">
+                    <Tag>{update.topic}</Tag>
+                  </Fact>
+                )}
+                <Fact label="Published">
+                  {update.published_on ? formatHorizonDay(update.published_on) : "No date given"}
                 </Fact>
-              )}
-              {update.shared_by && <Fact label="Shared by">{update.shared_by}</Fact>}
-              <Fact label="Found">{formatHorizonTime(update.created_at)}</Fact>
-            </Facts>
+                {scan && (
+                  <Fact label="Found by">
+                    <Link href={horizonScanHref(scan.id)} className={HORIZON_LINK_CLASS}>
+                      {scan.name}
+                    </Link>
+                  </Fact>
+                )}
+                {update.shared_by && <Fact label="Shared by">{update.shared_by}</Fact>}
+                <Fact label="Found">{formatHorizonTime(update.created_at)}</Fact>
+              </Facts>
+            </>
           }
         >
           <GlassCardUI>
@@ -236,10 +239,10 @@ function UpdatePage({ updateId }: { updateId: string }) {
       ) : problem ? (
         <DetailProblem noun="update" problem={problem} onRetry={reload} />
       ) : (
-        <DetailSkeleton noun="update" titled />
+        <DetailSkeleton noun="update" />
       )}
-      {sharing && update && scan && (
-        <HorizonShareModal update={update} scan={scan} onClose={() => setSharing(false)} />
+      {sharing && update && (
+        <HorizonShareModal update={update} scan={scan ?? null} onClose={() => setSharing(false)} />
       )}
     </div>
   );

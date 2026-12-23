@@ -26,8 +26,14 @@ list the ones a person has saved or put aside. Search finds updates, or on the
 Each update and each scan has a page of its own, whose address opens for anyone
 who has access to it. Opening an update marks it read. From
 its page it can be saved, dismissed, or taken to a new Assistant chat to draft a
-client alert or an internal update; the message waits there to be sent. A scan's
-page shows what it watches, its last run and what it found.
+client alert or an internal update. The update is attached to the message there
+as a pill that links to its page, and nothing is sent until the person sends it.
+Assistant reads the update, as that person can see it, and is told to check it
+against the source.
+
+A scan's page shows its last run, its settings and what it found. The settings
+are changed there in place. Nothing changes until **Save**; until then the page
+can't be left, or the scan run, without saving or discarding.
 
 **Share**, on an update's page or in its row's menu, gives other people that
 update to read; see [Access](#access). They find it among their own updates,
@@ -78,9 +84,12 @@ own.
 The creator of a private or personal scan can share single updates from it: in an
 organization with its members, in a personal workspace with anyone who has an
 account. Those people can read the update, mark it for themselves and draft from
-it, and see who shared it. They can't share it on, and they don't see the scan,
-its name or why the update was judged relevant to it. Removing a person, or their
-leaving the organization, ends the share. Nobody is notified of one. Everyone can
+it, and see who shared it. They can share it on to the same kinds of people, but
+they don't see the scan, its name or why the update was judged relevant to it.
+Each of them sees, and can remove, only the people they shared it with; the
+creator sees and can remove everyone. Removing a person, or their leaving the
+organization, ends their share, but not the shares they made. Nobody is notified
+of one. Everyone can
 already open a public scan's updates, so there **Share** gives the link to copy.
 
 If the creator leaves the organization, a public scan pauses at its next run. An
@@ -93,7 +102,8 @@ the organization.
 Runs go through the job queue (`horizon.scan`). The worker's maintenance sweep
 queues scans that are due every ten minutes, and frees runs whose worker
 stopped. The database needs `20261222_01_horizon_scanning.sql`,
-`20261223_01_horizon_feed_search.sql` and `20261223_02_horizon_scan_rules.sql`.
+`20261223_01_horizon_feed_search.sql`, `20261223_02_horizon_scan_rules.sql`,
+`20261224_01_chat_horizon_updates.sql` and `20261224_02_horizon_share_onward.sql`.
 There are no new environment variables. The worker needs outbound HTTPS access to the sources.
 
 ## Limits
