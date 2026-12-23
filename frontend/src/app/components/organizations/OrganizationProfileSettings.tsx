@@ -12,6 +12,7 @@ import {
 } from "@/app/components/settings/SettingsTextInput";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { FieldLabel } from "@/app/components/ui/form-field";
+import { useUnsavedGuard } from "@/app/hooks/navigationGuard";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import {
   JURISDICTION_OPTIONS,
@@ -26,7 +27,6 @@ import {
 } from "@/app/lib/mikeApi";
 import {
   notifyError,
-  notifyInfo,
   userFacingApiError,
 } from "@/app/lib/userFacingError";
 import { cn } from "@/app/lib/utils";
@@ -216,27 +216,7 @@ export function OrganizationProfileSettings({ orgId }: { orgId: string }) {
     ? TEXT_KEYS.filter((key) => normalize(draft[key]).length > ORG_PROFILE_LIMITS[key])
     : [];
 
-  // Leaving the page drops what was typed. The browser asks before a reload
-  // or a closed tab; the app's own navigation and workspace switch are held
-  // back, with a word on why, until the changes are saved or discarded.
-  useEffect(() => {
-    if (!dirty) return;
-    const guard = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    const hold = (event: Event) => {
-      event.preventDefault();
-      notifyInfo("Save or discard your profile changes first.");
-    };
-    window.addEventListener("beforeunload", guard);
-    window.addEventListener("mike:before-navigation", hold);
-    window.addEventListener("mike:before-workspace-change", hold);
-    return () => {
-      window.removeEventListener("beforeunload", guard);
-      window.removeEventListener("mike:before-navigation", hold);
-      window.removeEventListener("mike:before-workspace-change", hold);
-    };
-  }, [dirty]);
+  useUnsavedGuard(dirty, "Save or discard your profile changes first.");
 
   const save = useCallback(async () => {
     if (!draft || !saved || saving) return;

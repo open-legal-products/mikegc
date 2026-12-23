@@ -8506,6 +8506,294 @@ $$;
 revoke all on function public.record_api_key_usage(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.record_api_key_usage(uuid, jsonb) to service_role;
 
+-- Horizon scanning: saved scans that watch official sources and the web for
+-- legal and regulatory developments, and the feed of what they find.
+-- Backend-only tables; every read and write goes through modules/horizon.
+
+create table if not exists public.horizon_scans (
+  id uuid primary key default gen_random_uuid(),
+  -- Whose access and model keys the scan runs with.
+  user_id uuid not null references auth.users(id) on delete cascade,
+  org_id uuid references public.organizations(id) on delete cascade,
+  visibility text not null default 'private',
+  name text not null,
+  -- What the person wants to hear about, in their words; relevance is judged
+  -- against it. Never sent to a search service.
+  intent text not null,
+  jurisdictions text[] not null default '{}',
+  topics text[] not null default '{}',
+  industries text[] not null default '{}',
+  -- [{ "name": text, "url": text }]
+  sources jsonb not null default '[]'::jsonb,
+  -- Also search the web, beyond the listed sources.
+  search_web boolean not null default true,
+  frequency text not null default 'daily',
+  status text not null default 'active',
+  run_state text not null default 'idle',
+  next_run_at timestamptz not null default now(),
+  last_run_at timestamptz,
+  last_error text,
+  -- { "checked": n, "added": n, "failed_sources": [text], "web_search": text }
+  last_run jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  -- Which version of what it watches for its pages are judged against.
+  criteria_revision integer not null default 1,
+  constraint horizon_scans_visibility_check check (visibility in ('private', 'organization')
+    and (org_id is not null or visibility = 'private')),
+  constraint horizon_scans_frequency_check check (frequency in ('hourly', 'daily', 'weekly')),
+  constraint horizon_scans_status_check check (status in ('active', 'paused')),
+  constraint horizon_scans_run_state_check check (run_state in ('idle', 'queued', 'running')),
+  constraint horizon_scans_watches_something
+    check (jsonb_array_length(sources) > 0 or (search_web and cardinality(topics) > 0))
+);
+create index if not exists idx_horizon_scans_user on public.horizon_scans(user_id);
+create index if not exists idx_horizon_scans_org on public.horizon_scans(org_id);
+create index if not exists idx_horizon_scans_due
+  on public.horizon_scans(next_run_at) where status = 'active';
+alter table public.horizon_scans enable row level security;
+
+-- One development a scan found.
+create table if not exists public.horizon_updates (
+  id uuid primary key default gen_random_uuid(),
+  scan_id uuid not null references public.horizon_scans(id) on delete cascade,
+  url text not null,
+  url_key text not null,
+  source_name text not null,
+  title text not null,
+  summary text not null,
+  kind text not null default 'other',
+  jurisdiction text,
+  topic text,
+  relevance text not null,
+  relevance_rank smallint generated always as
+    (case relevance when 'high' then 3 when 'medium' then 2 else 1 end) stored,
+  relevance_reason text not null default '',
+  impact text not null default '',
+  -- The page's own words, checked against its text before being stored.
+  quote text,
+  published_on date,
+  key_date date,
+  key_date_label text,
+  -- 'page': the page was read; 'excerpt': only its headline or listing was.
+  basis text not null default 'page',
+  created_at timestamptz not null default now(),
+  constraint horizon_updates_relevance_check check (relevance in ('high', 'medium', 'low')),
+  constraint horizon_updates_basis_check check (basis in ('page', 'excerpt')),
+  constraint horizon_updates_scan_url_unique unique (scan_id, url_key)
+);
+create index if not exists idx_horizon_updates_scan_created
+  on public.horizon_updates(scan_id, created_at desc);
+alter table public.horizon_updates enable row level security;
+
+-- Every page a scan has already judged, so that no run pays to judge it again.
+create table if not exists public.horizon_seen_pages (
+  scan_id uuid not null references public.horizon_scans(id) on delete cascade,
+  url_key text not null,
+  seen_at timestamptz not null default now(),
+  -- The scan's when the run that judged the page began.
+  criteria_revision integer not null default 1,
+  primary key (scan_id, criteria_revision, url_key)
+);
+alter table public.horizon_seen_pages enable row level security;
+
+-- What each person has done with an update; a shared scan's updates are read,
+-- saved and dismissed by each member for themselves.
+create table if not exists public.horizon_update_states (
+  update_id uuid not null references public.horizon_updates(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  read_at timestamptz,
+  saved_at timestamptz,
+  dismissed_at timestamptz,
+  primary key (update_id, user_id)
+);
+create index if not exists idx_horizon_update_states_user
+  on public.horizon_update_states(user_id);
+alter table public.horizon_update_states enable row level security;
+
+-- Who else can read one update, without the scan that found it. Keyed by the
+-- person, so a share follows them through a change of email.
+create table if not exists public.horizon_update_shares (
+  update_id uuid not null references public.horizon_updates(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  -- The scan's organization; null for one in Personal.
+  org_id uuid references public.organizations(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  -- Who shared it: the scan's creator, or someone it was shared with. Null for
+  -- a share from before this was kept, or whose sharer's account is gone;
+  -- either reads as the creator's.
+  shared_by uuid references auth.users(id) on delete set null,
+  primary key (update_id, user_id),
+  -- Leaving the organization ends the share.
+  foreign key (org_id, user_id)
+    references public.org_members(org_id, user_id) on delete cascade
+);
+create index if not exists idx_horizon_update_shares_user
+  on public.horizon_update_shares(user_id, org_id);
+create index if not exists idx_horizon_update_shares_org
+  on public.horizon_update_shares(org_id);
+create index if not exists idx_horizon_update_shares_shared_by
+  on public.horizon_update_shares(shared_by);
+alter table public.horizon_update_shares enable row level security;
+
+revoke all on public.horizon_scans, public.horizon_updates,
+  public.horizon_seen_pages, public.horizon_update_states
+  from public, anon, authenticated;
+grant all on public.horizon_scans, public.horizon_updates,
+  public.horizon_seen_pages, public.horizon_update_states
+  to service_role;
+revoke all on public.horizon_update_shares from public, anon, authenticated;
+grant all on public.horizon_update_shares to service_role;
+
+-- Changing what a scan watches for re-opens the pages it has judged, in the
+-- same transaction as the change.
+create or replace function public.horizon_scan_criteria_changed()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if (new.intent, new.jurisdictions, new.topics, new.industries)
+    is distinct from (old.intent, old.jurisdictions, old.topics, old.industries) then
+    new.criteria_revision := old.criteria_revision + 1;
+    delete from public.horizon_seen_pages where scan_id = old.id;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists horizon_scans_criteria_changed on public.horizon_scans;
+create trigger horizon_scans_criteria_changed before update on public.horizon_scans
+  for each row execute function public.horizon_scan_criteria_changed();
+
+-- At most 25 scans for each person, counted one request at a time.
+create or replace function public.horizon_scan_limit()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('horizon_scans:' || new.user_id::text, 0));
+  if (select count(*) from public.horizon_scans where user_id = new.user_id) >= 25 then
+    raise exception using errcode = 'P0001', message = 'horizon_scan_limit';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists horizon_scans_limit on public.horizon_scans;
+create trigger horizon_scans_limit before insert on public.horizon_scans
+  for each row execute function public.horizon_scan_limit();
+
+-- A departing person's public scans go to another owner of each organization.
+-- Holds the organization as remove_org_member does, so that an owner who is
+-- leaving too is either not chosen or hands these on in turn.
+create or replace function public.horizon_hand_over_scans(p_user_id uuid)
+returns void language plpgsql set search_path = '' as $$
+declare v_org uuid; v_successor uuid;
+begin
+  for v_org in
+    select distinct org_id from public.horizon_scans
+    where user_id = p_user_id and visibility = 'organization' order by org_id
+  loop
+    perform 1 from public.organizations where id = v_org for update;
+    v_successor := public.org_default_departure_successor(v_org, array[p_user_id]);
+    -- No other owner: nobody is left to run them as, so they go with the account.
+    if v_successor is not null then
+      update public.horizon_scans set user_id = v_successor
+      where user_id = p_user_id and org_id = v_org and visibility = 'organization';
+    end if;
+  end loop;
+end;
+$$;
+
+revoke all on function public.horizon_scan_criteria_changed(), public.horizon_scan_limit(),
+  public.horizon_hand_over_scans(uuid) from public, anon, authenticated;
+grant execute on function public.horizon_scan_criteria_changed(), public.horizon_scan_limit(),
+  public.horizon_hand_over_scans(uuid) to service_role;
+
+-- A page of the feed: the updates of the scans the caller was found to have
+-- access to, and with p_shared the ones shared with them in one workspace.
+-- p_scan_ids is the access decision: modules/horizon resolves it first. An
+-- update that is only shared says nothing about its scan.
+create or replace function public.horizon_feed(
+  p_user_id uuid,
+  p_scan_ids uuid[],
+  p_view text default 'inbox',
+  p_relevance text default null,
+  p_jurisdiction text default null,
+  p_topic text default null,
+  p_since date default null,
+  p_sort text default 'relevance',
+  p_limit integer default 50,
+  p_offset integer default 0,
+  p_search text default null,
+  p_shared boolean default false,
+  p_shared_org uuid default null
+)
+returns table (
+  id uuid, scan_id uuid, url text, source_name text, title text, summary text,
+  kind text, jurisdiction text, topic text, relevance text,
+  relevance_reason text, impact text, quote text, published_on date,
+  key_date date, key_date_label text, basis text, created_at timestamptz,
+  read_at timestamptz, saved_at timestamptz, dismissed_at timestamptz,
+  shared_by uuid
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with visible as (
+    select u.id, false as only_shared, null::uuid as shared_by
+    from public.horizon_updates u
+    where u.scan_id = any(p_scan_ids)
+    union all
+    select h.update_id, true, h.shared_by
+    from public.horizon_update_shares h
+    join public.horizon_updates u on u.id = h.update_id
+    where p_shared and h.user_id = p_user_id
+      and h.org_id is not distinct from p_shared_org
+      and not (u.scan_id = any(p_scan_ids))
+  )
+  select u.id, case when not v.only_shared then u.scan_id end,
+    u.url, u.source_name, u.title, u.summary,
+    u.kind, u.jurisdiction, u.topic, u.relevance,
+    case when v.only_shared then '' else u.relevance_reason end, u.impact, u.quote, u.published_on,
+    u.key_date, u.key_date_label, u.basis, u.created_at,
+    s.read_at, s.saved_at, s.dismissed_at,
+    case when v.only_shared then coalesce(v.shared_by, scan.user_id) end
+  from visible v
+  join public.horizon_updates u on u.id = v.id
+  join public.horizon_scans scan on scan.id = u.scan_id
+  left join public.horizon_update_states s
+    on s.update_id = u.id and s.user_id = p_user_id
+  where case p_view
+      when 'saved' then s.saved_at is not null and s.dismissed_at is null
+      when 'dismissed' then s.dismissed_at is not null
+      else s.dismissed_at is null
+    end
+    and (p_relevance is null or u.relevance = p_relevance)
+    and (p_jurisdiction is null or u.jurisdiction = p_jurisdiction)
+    and (p_topic is null or u.topic = p_topic)
+    and (p_since is null or coalesce(u.published_on, u.created_at::date) >= p_since)
+    -- Every word of the search is somewhere in the update, in any order.
+    -- strpos, so that % and _ are only themselves.
+    and not exists (
+      select 1
+      from regexp_split_to_table(lower(btrim(coalesce(p_search, ''))), '\s+') as word
+      where strpos(
+        lower(concat_ws(' ', u.title, u.summary, u.impact,
+          case when not v.only_shared then u.relevance_reason end, u.source_name, u.jurisdiction, u.topic, u.kind)),
+        word) = 0
+    )
+  order by
+    case when p_sort = 'relevance' then u.relevance_rank end desc nulls last,
+    case when p_sort = 'found' then u.created_at end desc nulls last,
+    coalesce(u.published_on, u.created_at::date) desc,
+    u.created_at desc,
+    u.id
+  limit least(greatest(p_limit, 1), 100)
+  offset greatest(p_offset, 0)
+$$;
+revoke all on function public.horizon_feed(uuid, uuid[], text, text, text, text, date, text, integer, integer, text, boolean, uuid)
+  from public, anon, authenticated;
+grant execute on function public.horizon_feed(uuid, uuid[], text, text, text, text, date, text, integer, integer, text, boolean, uuid)
+  to service_role;
+
 -- ---------------------------------------------------------------------------
 -- Migration ledger (backend/migrations/20261009_03_schema_migrations.sql)
 -- ---------------------------------------------------------------------------
@@ -12400,6 +12688,9 @@ create index if not exists chats_intake_request_idx
   on public.chats(intake_request_id) where intake_request_id is not null;
 -- The request a message's pill named, shown with the message.
 alter table public.chat_messages add column if not exists intake jsonb;
+-- The Horizon Scanning update a message's pill named, shown with the message
+-- and read by the assistant each turn.
+alter table public.chat_messages add column if not exists horizon jsonb;
 
 -- Whether a member may edit one of the organization's intake documents: it
 -- belongs to a request they can read that is neither resolved nor cancelled.
@@ -15460,5 +15751,10 @@ insert into public.schema_migrations (filename) values
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
   ('20261216_01_intake_side_effect_guards.sql'),
-  ('20261216_02_intake_upload_version_guard.sql')
+  ('20261216_02_intake_upload_version_guard.sql'),
+  ('20261222_01_horizon_scanning.sql'),
+  ('20261223_01_horizon_feed_search.sql'),
+  ('20261223_02_horizon_scan_rules.sql'),
+  ('20261224_01_chat_horizon_updates.sql'),
+  ('20261224_02_horizon_share_onward.sql')
 on conflict (filename) do nothing;

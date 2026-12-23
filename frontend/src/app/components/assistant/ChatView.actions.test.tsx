@@ -19,6 +19,7 @@ import {
     deleteDocument,
     getDocumentFile,
     getPlaybook,
+    getHorizonUpdate,
     getIntakeRequest,
     type Playbook,
 } from "@/app/lib/mikeApi";
@@ -37,6 +38,7 @@ const { push, renameChat, deleteChat, leaveChat, setCurrentChatId, setNewChatMes
 const addDoc = vi.hoisted(() => vi.fn());
 const attachPlaybook = vi.hoisted(() => vi.fn());
 const startIntake = vi.hoisted(() => vi.fn());
+const startHorizon = vi.hoisted(() => vi.fn());
 
 const activeChat: Chat = {
     id: "chat-1",
@@ -90,7 +92,7 @@ vi.mock("./ChatInput", () => ({
         onDocumentClick?: (document: Document) => void;
         ref?: Ref<ChatInputHandle>;
     }) => {
-        useImperativeHandle(ref, () => ({ addDoc, addFiles: vi.fn(), addExcerpt: vi.fn(), startSkill: vi.fn(), startSkillDocumentSelection: vi.fn(), attachPlaybook, startIntake }));
+        useImperativeHandle(ref, () => ({ addDoc, addFiles: vi.fn(), addExcerpt: vi.fn(), startSkill: vi.fn(), startSkillDocumentSelection: vi.fn(), attachPlaybook, startIntake, startHorizon }));
         return <button onClick={() => onDocumentClick?.(spreadsheet)}>
             Open Budget.xlsx
         </button>;
@@ -132,6 +134,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     deleteDocument: vi.fn(),
     getDocumentFile: vi.fn(),
     getPlaybook: vi.fn(),
+    getHorizonUpdate: vi.fn(),
     getIntakeRequest: vi.fn(),
     listQuickActions: vi.fn().mockResolvedValue([]),
 }));
@@ -1108,6 +1111,56 @@ describe("ChatView opened from a playbook", () => {
         expect(getPlaybook).toHaveBeenCalledWith("pb-1");
         // Other parameters, such as an open side chat, are kept.
         expect(window.location.search).toBe("?side=");
+    });
+});
+
+describe("ChatView opened from a horizon update", () => {
+    afterEach(() => {
+        window.history.replaceState(null, "", "/");
+        workspace.current = null;
+    });
+
+    it("puts the update's pill and a short request in the composer, sends nothing, and drops the link", async () => {
+        vi.mocked(getHorizonUpdate).mockResolvedValue({
+            id: "update-1",
+            title: "New code",
+            url: "https://ico.org.uk/1",
+            summary: "A code was published.",
+        } as never);
+        window.history.replaceState(
+            null,
+            "",
+            "/assistant?horizon=update-1&horizon_org=org-1&draft=internal_update&side=",
+        );
+        renderView();
+        await waitFor(() => expect(startHorizon).toHaveBeenCalledTimes(1));
+        const [pill, prompt] = startHorizon.mock.calls[0];
+        expect(pill).toEqual({ id: "update-1", title: "New code" });
+        expect(prompt).toMatch(/legal team/);
+        // The pill carries the update; its text stays out of the message.
+        expect(prompt).not.toMatch(/New code|A code was published|ico\.org/);
+        expect(getHorizonUpdate).toHaveBeenCalledTimes(1);
+        expect(getHorizonUpdate).toHaveBeenCalledWith("update-1");
+        expect(window.location.search).toBe("?side=");
+    });
+
+    it("switches to the update's workspace first, leaving the pill to the page that opens there", async () => {
+        const setWorkspace = vi.fn();
+        workspace.current = {
+            workspaceId: "org-2",
+            organizations: [
+                { id: "org-1", name: "Acme Legal" },
+                { id: "org-2", name: "Other Firm" },
+            ],
+            setWorkspace,
+        };
+        const link = "?horizon=update-1&horizon_org=org-1&draft=client_alert";
+        window.history.replaceState(null, "", `/assistant${link}`);
+        renderView();
+        await waitFor(() => expect(setWorkspace).toHaveBeenCalledWith("org-1"));
+        expect(setWorkspace).toHaveBeenCalledTimes(1);
+        expect(getHorizonUpdate).not.toHaveBeenCalled();
+        expect(window.location.search).toBe(link);
     });
 });
 

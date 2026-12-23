@@ -92,6 +92,13 @@ const DEFAULTS: Record<string, () => Row> = {
     configured_by: null,
   }),
   documents: () => ({ id: randomUUID() }),
+  horizon_scans: () => ({
+    id: randomUUID(),
+    status: "active",
+    run_state: "idle",
+    next_run_at: new Date().toISOString(),
+    criteria_revision: 1,
+  }),
   intake_channel_links: () => ({ id: randomUUID(), address: {}, created_at: new Date().toISOString() }),
   intake_messages: () => ({ created_at: new Date().toISOString() }),
   intake_email_message_ids: () => ({ created_at: new Date().toISOString() }),
@@ -211,6 +218,9 @@ export function memoryDb(
       // Timestamps are ISO strings here, which compare in time order.
       lt: (c: string, v: unknown) => (
         filters.push((r) => r[c] !== null && r[c] !== undefined && String(r[c]) < String(v)), builder
+      ),
+      lte: (c: string, v: unknown) => (
+        filters.push((r) => r[c] !== null && r[c] !== undefined && String(r[c]) <= String(v)), builder
       ),
       in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), builder),
       is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), builder),

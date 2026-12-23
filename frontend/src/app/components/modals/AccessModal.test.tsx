@@ -49,6 +49,39 @@ function accessResponse() {
     });
 }
 
+it("offers no role for an item that can only be read", async () => {
+    const onGrant = vi.fn().mockResolvedValue(undefined);
+    render(
+        <AccessModal
+            open
+            onClose={vi.fn()}
+            resource={PROJECT}
+            fetchAccess={accessResponse}
+            currentUserEmail="me@firm.example"
+            breadcrumb={["Updates", "New code", "Share"]}
+            access={{
+                grants: [],
+                canManage: true,
+                viewOnly: true,
+                resourceNoun: "update",
+                onGrant,
+                onRevoke: vi.fn(),
+            }}
+        />,
+    );
+    expect(await screen.findByText("Viewer")).toBeInTheDocument();
+    expect(
+        screen.queryByRole("button", { name: /^Role for|Viewer/ }),
+    ).toBeNull();
+    await userEvent.type(
+        screen.getByPlaceholderText("Add by email..."),
+        "known@firm.example{Enter}",
+    );
+    await waitFor(() =>
+        expect(onGrant).toHaveBeenCalledWith("known@firm.example", "viewer"),
+    );
+});
+
 function renderRoleAware(overrides?: {
     canManage?: boolean;
     orgId?: string | null;

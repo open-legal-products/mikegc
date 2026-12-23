@@ -32,14 +32,18 @@ export function AccessVisibilityField({
     visibility: ContentVisibility;
     onChange: (visibility: ContentVisibility) => void;
     organizationName?: string | null;
-    resourceNoun: "project" | "skill" | "playbook";
+    resourceNoun: "project" | "skill" | "playbook" | "scan";
     disabled?: boolean;
 }) {
     const labelId = useId();
     const descriptionId = useId();
     const organizationLabel = organizationName || "the organisation";
     const publicAbility =
-        resourceNoun === "project" ? "open and edit" : "view and run";
+        resourceNoun === "project"
+            ? "open and edit"
+            : resourceNoun === "scan"
+              ? "see the updates from"
+              : "view and run";
 
     return (
         <div
@@ -69,7 +73,9 @@ export function AccessVisibilityField({
                 >
                     {visibility === "organization"
                         ? `Everyone in ${organizationLabel} can ${publicAbility} this ${resourceNoun}.`
-                        : `Only the people you share this ${resourceNoun} with can open it.`}
+                        : resourceNoun === "scan"
+                          ? "Only you can see this scan."
+                          : `Only the people you share this ${resourceNoun} with can open it.`}
                 </p>
             </div>
         </div>

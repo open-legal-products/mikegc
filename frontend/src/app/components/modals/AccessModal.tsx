@@ -51,6 +51,11 @@ export interface AccessControls {
      */
     publicMemberRole?: "editor" | "viewer";
     /**
+     * The item has nothing to edit, so everyone it is shared with is a
+     * Viewer and there is no role to choose.
+     */
+    viewOnly?: boolean;
+    /**
      * A failure the owner of this modal wants shown beside the roster rather
      * than in place of it — a refused grants fetch, say, which leaves the
      * people list perfectly loadable but management impossible. It shares the
@@ -275,7 +280,7 @@ export function AccessModal({
         setBusy(true);
         setError(null);
         try {
-            await access.onGrant(email, newRole);
+            await access.onGrant(email, access.viewOnly ? "viewer" : newRole);
         } catch (cause) {
             // A refused grant used to escape as an unhandled rejection with no
             // message; the sibling changeRole/remove paths already report.
@@ -429,6 +434,7 @@ export function AccessModal({
                         error={error ?? access.error ?? grantsError}
                         visibility={access.visibility ?? "private"}
                         publicMemberRole={access.publicMemberRole}
+                        viewOnly={access.viewOnly}
                         onAssign={(member, role) =>
                             changeRole(member, role)
                         }
@@ -459,7 +465,9 @@ export function AccessModal({
                     onNewRoleChange={setNewRole}
                     onAdd={scope === "direct" ? add : undefined}
                     validateEmail={validateEmail}
-                    onRoleChange={changeRole}
+                    onRoleChange={access.viewOnly ? undefined : changeRole}
+                    viewOnly={access.viewOnly}
+                    resourceNoun={access.resourceNoun}
                     onRemove={scope === "direct" ? remove : undefined}
                     error={error ?? access.error ?? grantsError}
                 />

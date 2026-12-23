@@ -96,6 +96,12 @@ vi.mock("../../modules/intake/intake.service", async (importOriginal) => ({
     })),
 }));
 
+const getHorizonUpdate = vi.hoisted(() => vi.fn());
+vi.mock("../../modules/horizon/horizon.service", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../modules/horizon/horizon.service")>()),
+    getHorizonUpdate,
+}));
+
 vi.mock("../../lib/mcpConnectors", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../lib/mcpConnectors")>()),
     buildUserMcpTools: vi.fn(async () => []),
@@ -513,6 +519,35 @@ describe("POST /chat — streaming endpoint", () => {
         expect(res.status).toBe(200);
         expect(runLLMStream).toHaveBeenCalledTimes(1);
         expect(runLLMStream.mock.calls[0]![0].skillStore.outsideContent).toBe(marked);
+    });
+
+    it("saves a message's update as a reference, and gives the model the update", async () => {
+        const chatLib = await import("../../modules/chat/engine/index.js");
+        vi.mocked(chatLib.buildMessages).mockClear();
+        const horizon = { id: "00000000-0000-4000-8000-000000000001", title: "New code" };
+        const send = () =>
+            request(app)
+                .post("/chat")
+                .set("Authorization", "Bearer test")
+                .send({ ...VALID_BODY, messages: [{ role: "user", content: "Draft it", horizon }] });
+        const saved = () =>
+            dbInserts.find(({ table, value }) =>
+                table === "chat_messages" && (value as { role?: string }).role === "user",
+            )?.value;
+
+        getHorizonUpdate.mockResolvedValue({ ok: false, kind: "not_found", detail: "Update not found." });
+        expect((await send()).status).toBe(404);
+        expect(dbInserts).toEqual([]);
+
+        getHorizonUpdate.mockResolvedValue({
+            ok: true,
+            data: { ...horizon, org_id: null, summary: "A code was published." },
+        });
+        expect((await send()).status).toBe(200);
+        expect(getHorizonUpdate).toHaveBeenLastCalledWith(expect.anything(), { userId: "u1", updateId: horizon.id });
+        expect(saved()).toMatchObject({ content: "Draft it", horizon });
+        const [read] = vi.mocked(chatLib.buildMessages).mock.calls[0]![0];
+        expect(read!.content).toContain("Summary: A code was published.");
     });
 
     it("streams SSE with a chat_id event on the happy path", async () => {

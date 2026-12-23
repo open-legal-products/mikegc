@@ -9,6 +9,7 @@ import type { AssistantEvent, Chat } from "@/app/components/shared/types";
 import { subscribeTabularReviewChanges } from "./tabularReviewChanges";
 import { getTabularReviewHistoryStatuses } from "./mikeApi";
 import { getIntakeDeliveryStatus, claimIntakeNotifications } from "./mikeApi";
+import { listHorizonSources, listHorizonScans, getHorizonScan, proposeHorizonScan, createHorizonScan, updateHorizonScan, deleteHorizonScan, runHorizonScan, listHorizonUpdates, getHorizonUpdate, getHorizonUpdatePeople, shareHorizonUpdate, unshareHorizonUpdate, markHorizonUpdate, markHorizonUpdates } from "./mikeApi";
 
 // Backend 5xx responses are reported to Sentry from the client with the
 // request id; the reporter is mocked so these tests assert the call, and
@@ -4130,6 +4131,49 @@ it("cache regression: merges a revision delta against the confirmed grid and acc
     expect(previous.cells).toEqual(first.cells);
     fetchMock.mockResolvedValueOnce(jsonResponse({ ...first, cells: [] }));
     expect((await getTabularReview("r", next)).cells).toEqual([]);
+});
+
+describe("horizon scanning", () => {
+    const scan = {
+        name: "Privacy", intent: "Privacy law", jurisdictions: [], topics: ["Privacy"], industries: [],
+        sources: [], search_web: true, frequency: "daily" as const, org_id: null, visibility: "private" as const,
+    };
+    it.each<[string, () => Promise<unknown>, string, string, unknown]>([
+        ["sources", () => listHorizonSources(), "GET", "/sources", undefined],
+        ["scans", () => listHorizonScans("org/1"), "GET", "/scans?workspace=org%2F1", undefined],
+        ["a scan", () => getHorizonScan("s/1"), "GET", "/scans/s%2F1", undefined],
+        ["a draft", () => proposeHorizonScan("Privacy law", "org-1"), "POST", "/scans/propose", { description: "Privacy law", org_id: "org-1" }],
+        ["creation", () => createHorizonScan(scan), "POST", "/scans", scan],
+        ["an edit", () => updateHorizonScan("s/1", { status: "paused" }), "PATCH", "/scans/s%2F1", { status: "paused" }],
+        ["a run", () => runHorizonScan("s/1"), "POST", "/scans/s%2F1/run", undefined],
+        ["an update", () => getHorizonUpdate("u/1"), "GET", "/updates/u%2F1", undefined],
+        ["its readers", () => getHorizonUpdatePeople("u/1"), "GET", "/updates/u%2F1/people", undefined],
+        ["sharing", () => shareHorizonUpdate("u/1", "ada@example.com"), "POST", "/updates/u%2F1/people", { email: "ada@example.com" }],
+        ["unsharing", () => unshareHorizonUpdate("u/1", "p/1"), "DELETE", "/updates/u%2F1/people/p%2F1", undefined],
+        ["one mark", () => markHorizonUpdate("u/1", { read: true }), "PATCH", "/updates/u%2F1", { read: true }],
+        ["many marks", () => markHorizonUpdates(["u1", "u2"], { saved: true }), "PATCH", "/updates", { ids: ["u1", "u2"], saved: true }],
+    ])("requests %s", async (_name, call, method, path, body) => {
+        fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+        await expect(call()).resolves.toEqual({ ok: true });
+        const { url, init } = lastFetchCall();
+        expect(url).toBe(`/api/horizon${path}`);
+        expect(init.method ?? "GET").toBe(method);
+        expect(init.body ? JSON.parse(String(init.body)) : undefined).toEqual(body);
+    });
+    it("deletes a scan", async () => {
+        fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+        await deleteHorizonScan("s/1");
+        expect(lastFetchCall().url).toBe("/api/horizon/scans/s%2F1");
+        expect(lastFetchCall().init.method).toBe("DELETE");
+    });
+    it("sends only the feed filters that are set", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ updates: [], has_more: false }));
+        const controller = new AbortController();
+        await listHorizonUpdates("personal", { view: "inbox", sort: "found", scan: undefined, search: "data & AI", offset: 0 }, controller.signal);
+        const { url, init } = lastFetchCall();
+        expect(url).toBe("/api/horizon/updates?workspace=personal&view=inbox&sort=found&search=data+%26+AI&offset=0");
+        expect(init.signal).toBe(controller.signal);
+    });
 });
 
 describe("organization preferences", () => {

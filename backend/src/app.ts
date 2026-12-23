@@ -24,6 +24,7 @@ import {
 } from "./modules/downloads/downloads.routes";
 import { sourceDocumentsRouter } from "./modules/source-documents/sourceDocuments.routes";
 import { intakeRouter } from "./modules/intake/intake.routes";
+import { horizonRouter } from "./modules/horizon/horizon.routes";
 import { intakeWebhooksRouter } from "./modules/intake/intake.webhooks.routes";
 import { auditRouter } from "./modules/audit/audit.routes";
 import { usageRouter } from "./modules/usage/usage.routes";
@@ -401,6 +402,8 @@ app.post("/tabular-review/:reviewId/generate", chatLimiter);
 // A playbook review is one large model call (or a tool loop when the playbook
 // has supplementary documents), so it shares the chat lane's budget.
 app.post("/playbooks/:playbookId/review", chatLimiter);
+// Drafting a scan and starting a run are model calls too.
+app.post(["/horizon/scans/propose", "/horizon/scans/:scanId/run"], chatLimiter);
 app.post("/chat/create", chatCreateLimiter);
 app.post("/skill-addons/:addonId/import", skillImportLimiter);
 app.post(
@@ -483,6 +486,7 @@ app.use("/user", userRouter);
 app.use("/download", downloadsRouter);
 app.use("/documents", sourceDocumentsRouter);
 app.use("/intake", intakeRouter);
+app.use("/horizon", horizonRouter);
 app.use("/audit", auditRouter);
 app.use("/usage", usageRouter);
 app.use("/playbooks", playbooksRouter);
