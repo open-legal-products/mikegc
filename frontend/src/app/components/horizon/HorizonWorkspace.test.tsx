@@ -203,6 +203,9 @@ describe("Horizon feed", () => {
       "href",
       "/horizon/updates/update-1",
     );
+    expect(screen.getByText("Published")).toBeInTheDocument();
+    expect(screen.queryByText("Key date")).toBeNull();
+    expect(screen.queryByText(/Mar 2027/)).toBeNull();
   });
 
   it("offers saved and dismissed updates as tabs", async () => {

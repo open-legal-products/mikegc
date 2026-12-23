@@ -173,7 +173,6 @@ export function HorizonFeed({
                 />
               </div>
             </TableHeaderCell>
-            <TableHeaderCell className="w-28">Key date</TableHeaderCell>
             <TableHeaderCell className="w-28">Published</TableHeaderCell>
             <TableHeaderCell className="w-8" />
           </TableHeaderRow>
@@ -274,9 +273,6 @@ export function HorizonFeed({
                   {update.topic ?? <Missing />}
                 </TableCell>
                 <TableCell className="w-28">{formatHorizonTime(update.created_at)}</TableCell>
-                <TableCell className="w-28" title={update.key_date_label ?? undefined}>
-                  {update.key_date ? formatHorizonDay(update.key_date) : <Missing />}
-                </TableCell>
                 <TableCell className="w-28">
                   {update.published_on ? (
                     formatHorizonDay(update.published_on)
@@ -336,9 +332,6 @@ function LoadingRows() {
           </TableCell>
           <TableCell className="w-40">
             <SkeletonLine className="w-28" />
-          </TableCell>
-          <TableCell className="w-28">
-            <SkeletonLine className="w-16" />
           </TableCell>
           <TableCell className="w-28">
             <SkeletonLine className="w-16" />
