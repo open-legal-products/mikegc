@@ -106,6 +106,11 @@ export type ChatMessage = {
    */
   intake?: { id: string; title: string };
   /**
+   * The Horizon Scanning update the message is about, shown as a pill. Only
+   * its id is trusted: each turn reads the update as this person sees it.
+   */
+  horizon?: { id: string; title: string };
+  /**
    * Stored reasoning for an assistant turn, attached server-side by
    * attachPriorReasoning. Never accepted from the request body.
    */

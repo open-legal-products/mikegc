@@ -5,6 +5,7 @@ import Link from "next/link";
 import { PlaybookSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import { playbookPath } from "../playbooks/PlaybookTable";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
+import { HorizonPill } from "./HorizonPill";
 import { IntakePill } from "./IntakePill";
 import { SkillSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import type { MessageFile } from "../shared/types";
@@ -22,6 +23,8 @@ interface Props {
     playbook?: { id: string; title: string };
     /** The intake request this message processed. */
     intake?: { id: string; title: string };
+    /** The horizon update this message is about; its pill links to the update. */
+    horizon?: { id: string; title: string };
     onFileClick?: (file: MessageFile) => void;
     /** Reveals the skill this message ran, in the skill modal. */
     onSkillClick?: (skill: { id: string; title: string }) => void;
@@ -33,6 +36,7 @@ export function UserMessage({
     skill,
     playbook,
     intake,
+    horizon,
     onFileClick,
     onSkillClick,
 }: Props) {
@@ -55,6 +59,7 @@ export function UserMessage({
                 {(skill ||
                     playbook ||
                     intake ||
+                    horizon ||
                     hasFiles ||
                     excerpts.length > 0) && (
                     <div
@@ -104,6 +109,7 @@ export function UserMessage({
                             </Link>
                         )}
                         {intake && <IntakePill title={intake.title} />}
+                        {horizon && <HorizonPill update={horizon} />}
                         {hasFiles &&
                             files.map((f, i) => {
                                 const className =

@@ -197,14 +197,15 @@ jobs:
           node-version: 24
       - name: Install backend test dependencies
         run: npm ci --prefix backend
-      - name: Intake transactions, concurrency and lifecycle
+      - name: Intake, organization and horizon behavior in PostgreSQL
         run: |
           CONTAINER="$(docker ps --filter 'name=supabase_db_' --format '{{.Names}}')"
           test -n "$CONTAINER"
           MIKE_TEST_POSTGRES_CONTAINER="$CONTAINER" npm test --prefix backend -- \
             src/modules/intake/__tests__/intake.postgres.test.ts \
             src/__tests__/integration/orgLifecycle.postgres.test.ts \
-            src/__tests__/integration/orgDepartureRetention.postgres.test.ts
+            src/__tests__/integration/orgDepartureRetention.postgres.test.ts \
+            src/modules/horizon/__tests__/horizon.postgres.test.ts
 
       - name: Compare fingerprints
         run: |

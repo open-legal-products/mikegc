@@ -733,6 +733,9 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                       lastUser.playbook
                           ? `Playbook: ${lastUser.playbook.title}`
                           : "",
+                      lastUser.horizon
+                          ? `Legal update: ${lastUser.horizon.title}`
+                          : "",
                       lastUser.files?.length
                           ? `Files: ${lastUser.files.map((file) => file.filename).join(", ")}`
                           : "",

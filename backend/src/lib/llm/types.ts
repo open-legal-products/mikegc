@@ -106,6 +106,8 @@ export const USAGE_SURFACES = [
     // preprocessing with the readiness check before it.
     "intake_agent",
     "intake_preprocess",
+    // Horizon scanning: drafting a scan, and judging what a run finds.
+    "horizon_scan",
 ] as const;
 
 export type UsageSurface = (typeof USAGE_SURFACES)[number];

@@ -47,6 +47,7 @@ import { disownsReplayedToolRecord } from "../../lib/llm/models";
 import { beginMemoryConversationTurn, releaseMemoryConversationTurn, type MemoryConversationTurn } from "../../lib/memory/schedule";
 import { getAccessibleChat, validateAccessibleProjectId } from "./chat.access";
 import { intakeChatBrief } from "../intake/intake.service";
+import { loadPilledHorizonUpdates, withHorizonUpdates } from "./chat.horizon";
 import {
     guardIntakeChatWrites,
     linkChatToIntake,
@@ -337,6 +338,21 @@ export async function prepareChatStream(
     if (!pilled.ok) return pilled;
     const linkIntake = pilled.link;
 
+    const horizonUpdates = await loadPilledHorizonUpdates(db, {
+        userId,
+        messages,
+        chatOrgId: contentOrgId,
+        sending: !args.askInputsResponse,
+    });
+    if (!horizonUpdates.ok)
+        return horizonUpdates.kind === "error"
+            ? { ok: false, internal: true, error: horizonUpdates.error }
+            : {
+                  ok: false,
+                  status: horizonUpdates.kind === "not_found" ? 404 : 400,
+                  detail: horizonUpdates.detail,
+              };
+
     const selection = await resolveUserChatSelection(db, {
         userId,
         chatModel,
@@ -497,6 +513,7 @@ export async function prepareChatStream(
                 skill: lastUser.skill ?? null,
                 playbook: lastUser.playbook ?? null,
                 intake: lastUser.intake ?? null,
+                horizon: lastUser.horizon ?? null,
                 author_user_id: userId,
             });
         if (userMessageError) {
@@ -607,7 +624,7 @@ ${spotlight(intakeBrief.brief, nonce)}`
             !!args.askInputsResponse,
         );
         const apiMessages = buildMessages(
-            enrichedMessages,
+            withHorizonUpdates(enrichedMessages, horizonUpdates.data, nonce),
             docAvailability,
             systemPromptExtra,
             undefined,

@@ -22,7 +22,7 @@ import { FormTextInput } from "@/app/components/ui/form-field";
 import { cn } from "@/app/lib/utils";
 import { GlassCardUI } from "@mike/ui";
 import { PillButtonUI } from "@mike/ui";
-import { DetailColumns } from "./IntakeDetail";
+import { DetailColumns } from "@/app/components/shared/DetailColumns";
 import {
   AssigneeField,
   FIELD_CLASS,

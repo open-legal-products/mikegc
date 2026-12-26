@@ -42,6 +42,16 @@ describe("chat request validation", () => {
       detail: "messages[0].playbook.title must be a non-empty string",
     });
   });
+  it("keeps the horizon update a message is about, and refuses a malformed one", () => {
+    const horizon = { id: "update-1", title: "New code" };
+    expect(parseChatMessages([{ role: "user", content: "Draft it", horizon }])).toEqual({
+      ok: true,
+      value: [{ role: "user", content: "Draft it", horizon }],
+    });
+    expect(
+      parseChatMessages([{ role: "user", content: "x", horizon: { title: "New code" } }]),
+    ).toMatchObject({ ok: false, detail: expect.stringContaining("horizon.id") });
+  });
   it("keeps the intake request a user is processing, and refuses a malformed one", () => {
     expect(
       parseChatMessages([

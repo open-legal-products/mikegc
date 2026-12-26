@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { SettingsTextInput } from "@/app/components/settings/SettingsTextInput";
 import { FieldLabel, FormTextInput } from "@/app/components/ui/form-field";
 import {
   Dropdown,
@@ -32,6 +33,7 @@ export function PlaybookListField({
   placeholder,
   options,
   disabled = false,
+  flat = false,
 }: {
   label: string;
   value: string[];
@@ -39,6 +41,8 @@ export function PlaybookListField({
   placeholder?: string;
   options?: readonly PlaybookListOption[];
   disabled?: boolean;
+  /** A flat grey input, for a field on a page's white card. */
+  flat?: boolean;
 }) {
   const id = useId();
   const fieldRef = useRef<HTMLDivElement>(null);
@@ -52,6 +56,7 @@ export function PlaybookListField({
       setText(value.join(", "));
   }
   const entries = parseList(text);
+  const TextInput = flat ? SettingsTextInput : FormTextInput;
   const has = (option: string) =>
     entries.some((entry) => entry.toLowerCase() === option.toLowerCase());
   function toggle(option: string) {
@@ -65,7 +70,7 @@ export function PlaybookListField({
     <div className="min-w-0">
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <div ref={fieldRef} className="relative">
-        <FormTextInput
+        <TextInput
           id={id}
           value={text}
           placeholder={placeholder}

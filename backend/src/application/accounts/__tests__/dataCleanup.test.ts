@@ -157,6 +157,7 @@ function makeDb(
             // These fixtures exercise the post-offboarding data/storage cascade.
             // Departure classification and atomicity have real PostgreSQL tests.
             if (name === "prepare_account_org_departures") return { data: null, error: null };
+            if (name === "horizon_hand_over_scans") return { data: null, error: null };
             if (name === "org_default_departure_successor") {
                 const departing = args.p_departing as string[];
                 const owner = (tables.org_members ?? []).find(
@@ -1184,6 +1185,23 @@ describe("deleteUserAccountData organization retention", () => {
         const deleted = deleteFileMock.mock.calls.map(([path]) => path);
         expect(deleted).toContain("documents/u1/d-personal/source.pdf");
         expect(deleted).not.toContain("documents/u1/d-colleague/source.pdf");
+    });
+
+    it("hands over the leaver's public scans before deleting the rest", async () => {
+        const { db, tables } = fixture();
+        tables.horizon_scans = [
+            { id: "public", user_id: "u1" },
+            { id: "private", user_id: "u1" },
+        ];
+        const rpc = db.rpc.bind(db);
+        // What the function does is tested in horizon.postgres.test.ts.
+        vi.spyOn(db, "rpc").mockImplementation(((name: string, args: Record<string, unknown>) => {
+            if (name === "horizon_hand_over_scans" && args.p_user_id === "u1")
+                tables.horizon_scans[0].user_id = "u2";
+            return rpc(name, args);
+        }) as never);
+        await deleteUserAccountData(db, "u1", null);
+        expect(tables.horizon_scans).toEqual([{ id: "public", user_id: "u2" }]);
     });
 
     it("hands the leaver's public org playbooks to an org owner and deletes the private ones", async () => {

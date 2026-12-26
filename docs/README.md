@@ -15,6 +15,7 @@
 - [Intake](intake.md): intake setup, access, retention and verification
 - [Automated intake](intake-automation.md): recording requests from email, Slack and Teams, with the intake agent
 - [Intake agent design](intake-agent-design.md): why one agent loop handles channel messages, and how it was built
+- [Horizon Scanning](horizon-scanning.md): scans for legal and regulatory change, how a run works, access, cost and limits
 
 - [Organization offboarding](organization-offboarding.md) — member removal,
   account deletion, shared-work transfer and owner-only recovery

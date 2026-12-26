@@ -548,6 +548,7 @@ export function useAssistantChat({
         skill: currentMessage.skill,
         playbook: currentMessage.playbook,
         intake: currentMessage.intake,
+        horizon: currentMessage.horizon,
       }));
 
       const model = message.model;

@@ -15,6 +15,16 @@ describe("UserMessage", () => {
         expect(screen.getByText(", intake request")).toBeInTheDocument();
     });
 
+    it("links to the horizon update it was about", () => {
+        render(
+            <UserMessage content="Draft it" horizon={{ id: "update-1", title: "New code" }} />,
+        );
+        const pill = screen.getByRole("link", { name: "Open update New code" });
+        expect(pill).toHaveAttribute("href", "/horizon/updates/update-1");
+        expect(pill).not.toHaveAttribute("target");
+        expect(screen.queryByRole("button")).toBeNull();
+    });
+
     it("opens a document-backed file pill", async () => {
         const onFileClick = vi.fn();
         const user = userEvent.setup();

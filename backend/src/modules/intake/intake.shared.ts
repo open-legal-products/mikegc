@@ -1,11 +1,4 @@
-const { jsonrepair } = require("jsonrepair") as {
-  jsonrepair: (text: string) => string;
-};
 import { AppError } from "../../lib/appError";
-import { enqueueDbJob } from "../../lib/dbq/enqueue";
-import { dbJobsEnabled } from "../../lib/dbq/runner";
-import type { DbJob } from "../../lib/dbq/types";
-import { safeError } from "../../lib/safeError";
 import type { Db } from "../../lib/supabase";
 import {
   failure,
@@ -13,6 +6,9 @@ import {
   ok,
   type ServiceResult,
 } from "../../lib/serviceResult";
+
+export { dispatchDbJob as dispatchIntakeJob } from "../../lib/dbq/dispatch";
+export { parseModelJson } from "../../lib/modelJson";
 
 /** SQL owns live scope checks, transactions and replay. Never log input text. */
 export async function intakeRpc<T>(
@@ -65,75 +61,4 @@ export async function intakeRpc<T>(
       ),
     );
   }
-}
-
-/** The model's JSON object: fences stripped, the outer braces, repaired. */
-export function parseModelJson(raw: string): Record<string, unknown> | null {
-  // The closing fence is cut by position: /\s*```$/ is tried again from every
-  // space of a long run the model wrote anywhere before the end.
-  const opened = raw.trim().replace(/^```(?:json)?\s*/i, "");
-  const cleaned = opened.endsWith("```") ? opened.slice(0, -3).trimEnd() : opened;
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  const slice = cleaned.slice(start, end + 1);
-  for (const attempt of [() => JSON.parse(slice), () => JSON.parse(jsonrepair(slice))]) {
-    try {
-      const value: unknown = attempt();
-      if (value && typeof value === "object" && !Array.isArray(value))
-        return value as Record<string, unknown>;
-    } catch {
-      // Try the next, more forgiving reading.
-    }
-  }
-  return null;
-}
-
-/**
- * Queue one of intake's jobs. With the job runner switched off
- * (DB_JOBS_ENABLED=false) nothing would claim it, so it runs here, detached
- * from the caller, without retries, and its failure hook runs if it fails.
- */
-export async function dispatchIntakeJob(
-  db: Db,
-  args: {
-    kind: string;
-    payload: Record<string, unknown>;
-    dedupeKey: string;
-    maxAttempts: number;
-    runAt?: string;
-    handler: (db: Db, job: DbJob) => Promise<unknown>;
-    onFailure?: (db: Db, job: DbJob) => Promise<void>;
-  },
-): Promise<void> {
-  if (!dbJobsEnabled()) {
-    const now = new Date().toISOString();
-    const job: DbJob = {
-      id: `inline:${args.dedupeKey}`,
-      kind: args.kind,
-      payload: args.payload,
-      status: "running",
-      attempts: 1,
-      max_attempts: 1,
-      run_at: now,
-      claimed_at: now,
-      finished_at: null,
-      last_error: null,
-      dedupe_key: args.dedupeKey,
-      result: null,
-      created_at: now,
-    };
-    void args.handler(db, job).catch(async (error) => {
-      console.warn(`[${args.kind}] inline job failed`, safeError(error));
-      await args.onFailure?.(db, job).catch(() => undefined);
-    });
-    return;
-  }
-  await enqueueDbJob(db, {
-    kind: args.kind,
-    payload: args.payload,
-    dedupeKey: args.dedupeKey,
-    maxAttempts: args.maxAttempts,
-    ...(args.runAt ? { runAt: args.runAt } : {}),
-  });
 }

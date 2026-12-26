@@ -1,7 +1,8 @@
 export * from "./settings";
 export * from "./plan";
 export * from "./search";
-export * from "./pageReader";
+export { WebPageUnreadableError, readWebPage } from "./pageReader";
+export { readSourceListing, type ListedPage } from "./sourceListing";
 export { MAX_SEARCH_RESULTS } from "./results";
 export {
     reportSearchBackendFailure,

@@ -113,6 +113,32 @@ describe("ChatInput intake request", () => {
         expect(screen.getByRole("combobox")).toHaveValue("Check the term");
     });
 
+    it("shows a horizon update as a pill that opens it, and sends it with the message", async () => {
+        const user = userEvent.setup();
+        const { onSubmit, ref } = renderInput();
+        const update = { id: "update-1", title: "New children's code" };
+        act(() => ref.current?.startHorizon(update, "Draft a client alert."));
+
+        const pill = screen.getByRole("link", { name: "Open update New children's code" });
+        expect(pill).toHaveAttribute("href", "/horizon/updates/update-1");
+        // Beside the message being written, so it isn't lost.
+        expect(pill).toHaveAttribute("target", "_blank");
+        expect(screen.getByRole("combobox")).toHaveValue("Draft a client alert.");
+
+        await user.click(screen.getByRole("button", { name: "Remove update New children's code" }));
+        expect(screen.queryByRole("link", { name: /Open update/ })).toBeNull();
+
+        act(() => ref.current?.startHorizon(update));
+        await user.click(screen.getByRole("combobox"));
+        await user.keyboard("{Enter}");
+        await waitFor(() =>
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({ content: "Draft a client alert.", horizon: update }),
+            ),
+        );
+        expect(screen.queryByRole("link", { name: /Open update/ })).toBeNull();
+    });
+
     it("sends without the request once its pill is removed", async () => {
         const user = userEvent.setup();
         const { onSubmit, ref } = renderInput();

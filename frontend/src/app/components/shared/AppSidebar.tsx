@@ -43,6 +43,7 @@ import { WorkspaceMenuIcon } from "@/app/components/shared/WorkspaceMenuIcon";
 import { SidebarProjectItem } from "@/app/components/shared/SidebarProjectItem";
 import {
     ChatSkeuoIcon,
+    HorizonSkeuoIcon,
     IdeSkeuoIcon,
     FolderSkeuoIcon,
     LibrarySkeuoIcon,
@@ -92,6 +93,7 @@ const NAV_ITEMS = [
     },
     { href: "/skills", label: "Skills", icon: SkillSkeuoIcon },
     { href: "/playbooks", label: "Playbooks", icon: PlaybookSkeuoIcon },
+    { href: "/horizon", label: "Horizon Scanning", icon: HorizonSkeuoIcon },
 ];
 
 const RECENT_PROJECT_PAGE_SIZE = 10;

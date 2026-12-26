@@ -14,6 +14,7 @@ import {
     expireIntakeNotifications,
     requeueStalledIntakeDeliveries,
 } from "../modules/intake/intake.service";
+import { queueDueHorizonScans } from "../modules/horizon/horizon.service";
 import { log } from "../lib/log";
 import { deleteIdleStoredCredentials } from "../lib/storedCredentials";
 
@@ -59,6 +60,8 @@ export async function runStaleWorkSweep(
     await runSweep("maintenance.intake_deliveries", () => requeueStalledIntakeDeliveries(db));
     // Toasts nobody collected within a day are never shown.
     await runSweep("maintenance.intake_notifications", () => expireIntakeNotifications(db));
+    // Horizon scans whose next run is due.
+    await runSweep("maintenance.horizon_scans", () => queueDueHorizonScans(db));
     await runSweep("maintenance.idle_credentials", () => deleteIdleStoredCredentials(db));
     return { documents: documents ?? 0, cells: cells ?? 0 };
 }

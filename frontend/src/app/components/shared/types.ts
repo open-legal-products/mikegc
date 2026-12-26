@@ -423,6 +423,8 @@ export interface Message {
    * links the chat to the request, which every turn then reads.
    */
   intake?: { id: string; title: string };
+  /** The Horizon Scanning update the message is about, shown as a pill. */
+  horizon?: { id: string; title: string };
   model?: string;
   reasoning?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
   citations?: Citation[];
